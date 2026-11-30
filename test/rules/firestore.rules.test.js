@@ -808,8 +808,8 @@ describe('designRotations — 白名單可讀、僅 manager 可寫', () => {
   })
 })
 
-describe('projects / people / leaves / settings / hbl* — 讀白名單、寫僅 manager', () => {
-  const collections = ['projects', 'people', 'leaves', 'outings', 'hblPayments', 'hblSchedule', 'hblAdStatus']
+describe('projects / people / leaves / settings — 讀白名單、寫僅 manager', () => {
+  const collections = ['projects', 'people', 'leaves', 'outings']
 
   for (const col of collections) {
     it(`${col}: 白名單使用者可讀`, async () => {
@@ -879,7 +879,7 @@ describe("role 'requester' — 他部門申請人", () => {
     await assertFails(updateDoc(doc(dbAs(REQUESTER), 'requests', 'r1'), { status: 'completed', completedAt: serverTimestamp() }))
   })
 
-  const teamCollections = ['projects', 'people', 'leaves', 'outings', 'newProducts', 'productLineOwners', 'designRotations', 'hblPayments', 'hblSchedule', 'hblAdStatus']
+  const teamCollections = ['projects', 'people', 'leaves', 'outings', 'newProducts', 'productLineOwners', 'designRotations']
   for (const col of teamCollections) {
     it(`${col}: 申請人讀不到(秀展預算、人員、休假等團隊內部資料)；設計師和 planner 仍讀得到`, async () => {
       await testEnv.withSecurityRulesDisabled(async (ctx) => {

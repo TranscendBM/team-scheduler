@@ -327,9 +327,6 @@ service cloud.firestore {
       allow write: if isManager();
     }
 
-    match /hblPayments/{id}  { allow read: if isTeam(); allow write: if isManager(); }
-    match /hblSchedule/{id}  { allow read: if isTeam(); allow write: if isManager(); }
-    match /hblAdStatus/{id}  { allow read: if isTeam(); allow write: if isManager(); }
 
     // Gmail 改名操作的 durable 紀錄(見 functions/index.js renameUserLogin)：
     // 只有 Cloud Function 用 Admin SDK 寫(Admin SDK 本來就不受這份規則限制)，
