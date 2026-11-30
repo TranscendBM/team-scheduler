@@ -9,7 +9,7 @@ export default function StudioPage() {
   const data = useStudioData({ isManager, detail: true })
   return (
     <div className="p-4 sm:p-8">
-      <StudioView {...data} today={localTodayStr()} />
+      <StudioView {...data} isManager={isManager} today={localTodayStr()} />
     </div>
   )
 }

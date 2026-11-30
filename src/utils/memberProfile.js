@@ -1,6 +1,6 @@
 // 部門工作室「點選同事」面板的額外資訊：全部由既有資料推導，不需要額外填寫。純函式。
 // 原則：資訊用來讓同事知道「該找誰、他在忙什麼、什麼時候在」，不是績效；不顯示假別原因(出差例外，那是工作行程)。
-import { addDays } from './tradeshowCountdown'
+import { addDays, weekRange } from './tradeshowCountdown'
 import { isOwnerMe, ownersForProduct, subLabelOf } from './productLineOwners'
 import { resolveRegionPlanners, REGIONS } from './regionPlanners'
 import { isLive, sortByLaunch, categoryMeta } from './newProducts'
@@ -70,18 +70,36 @@ export function memberRotation(person, docs, { email, todayMonth = currentMonthK
 // 主管在需求總表標了星號(important)、指派給這位設計師、還沒結案的客製化設計需求。
 // 對到人的方式：指派的登入信箱，或指派時存的顯示名稱(信箱改過也對得到)。交期近的在前，沒交期的排最後。
 // → [{ id, name, region, dueDate, status, late }]，late 是逾期天數(跟需求總表同一套定義)
-export function memberStarredRequests(person, requests, { email, today } = {}) {
-  const low = (s) => String(s || '').trim().toLowerCase()
+const low = (s) => String(s || '').trim().toLowerCase()
+// 這份需求是不是指派給這個人(登入信箱，或指派時存的顯示名稱)
+const assignedToPerson = (r, person, email) => {
   const myName = low(person?.name)
+  return !!((email && (r.assignedDesigners || []).some(e => low(e) === low(email)))
+    || (myName && (r.assignedDesignersNames || []).some(n => low(n) === myName)))
+}
+
+export function memberStarredRequests(person, requests, { email, today } = {}) {
   return (requests || [])
-    .filter(r => r?.important && ACTIVE_STATUSES.includes(r.status)
-      && ((email && (r.assignedDesigners || []).some(e => low(e) === low(email)))
-        || (myName && (r.assignedDesignersNames || []).some(n => low(n) === myName))))
+    .filter(r => r?.important && ACTIVE_STATUSES.includes(r.status) && assignedToPerson(r, person, email))
     .map(r => ({
       id: r.id, name: r.projectName || r.title || '(未命名)', region: r.region || '', dueDate: r.dueDate || '', status: r.status,
       late: today ? overdueDays(r, today) : 0,
     }))
     .sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || a.name.localeCompare(b.name))
+}
+
+// 這位設計師手上(還沒結案)的需求：本週交期的件數(週一~週日，不含已逾期的)與已逾期的件數。
+// 需求只有主管讀得到全部，所以呼叫端只在主管看工作室時才有資料。→ { due, overdue }
+export function memberWeekRequests(person, requests, { email, today } = {}) {
+  if (!today) return { due: 0, overdue: 0 }
+  const [from, to] = weekRange(today)
+  let due = 0, overdue = 0
+  for (const r of requests || []) {
+    if (!r || !ACTIVE_STATUSES.includes(r.status) || !assignedToPerson(r, person, email)) continue
+    if (overdueDays(r, today) > 0) overdue += 1
+    else if (r.dueDate && r.dueDate >= from && r.dueDate <= to) due += 1
+  }
+  return { due, overdue }
 }
 
 // Planner 負責哪些地區(依「負責人與設計師管理」每年的設定，今年與明年取聯集)。非 Planner 回傳空陣列
@@ -120,5 +138,7 @@ export function cardSummary({ person, items = [], profile = {} } = {}) {
   if (cur) chips.push(`本月輪值 ${cur.tracks.join('、')}`)
   const nextOff = (profile.schedule || []).find(s => !s.current)
   if (nextOff) chips.push(`${nextOff.label} ${nextOff.range}`)
-  return { work, scope, chips }
+  // 本週需求(只有主管這裡才有資料；非主管 weekReq 是空的就不顯示)
+  const week = profile.weekReq ? { due: profile.weekReq.due, overdue: profile.weekReq.overdue } : null
+  return { work, scope, chips, week }
 }

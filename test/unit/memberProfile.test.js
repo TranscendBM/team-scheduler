@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, cardSummary } from '../../src/utils/memberProfile.js'
+import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, cardSummary, memberWeekRequests } from '../../src/utils/memberProfile.js'
 
 const today = '2026-12-01'
 
@@ -116,5 +116,30 @@ describe('cardSummary(工作室同仁卡片摘要)', () => {
     expect(cardSummary({ person: designer, profile }).chips).toEqual(['新品 2 項', '本月輪值 Transcend Info、IG', '出差 12/5–12/9'])
     expect(cardSummary({ person: planner, profile: { newProducts: [{}], newProductsAll: true } }).chips).toEqual(['新品 1 項(全部)'])
     expect(cardSummary({ person: designer, profile: {} }).chips).toEqual([])
+  })
+})
+
+describe('memberWeekRequests(本週需求件數)', () => {
+  const today = '2026-12-02' // 週三，本週 11/30(一)~12/6(日)
+  const person = { id: 'd', name: 'Yuna', role: 'designer' }
+  const mk = (o) => ({ id: Math.random().toString(36).slice(2), status: 'in_progress', assignedDesigners: ['yuna@x.com'], ...o })
+  it('只算指派給他、還沒結案、交期在本週的；已逾期的另外計', () => {
+    const reqs = [
+      mk({ dueDate: '2026-12-03' }), mk({ dueDate: '2026-12-06' }), // 本週 2 件
+      mk({ dueDate: '2026-12-07' }), // 下週不算
+      mk({ dueDate: '2026-11-28' }), // 逾期
+      mk({ dueDate: '2026-12-04', status: 'completed' }), // 已結案不算
+      mk({ dueDate: '2026-12-04', assignedDesigners: ['other@x.com'] }), // 別人的
+      mk({ dueDate: '2026-12-04', assignedDesigners: [], assignedDesignersNames: ['Yuna'] }), // 靠名稱對到
+    ]
+    expect(memberWeekRequests(person, reqs, { email: 'YUNA@x.com', today })).toEqual({ due: 3, overdue: 1 })
+  })
+  it('沒有需求或沒給 today 時是 0', () => {
+    expect(memberWeekRequests(person, [], { email: 'yuna@x.com', today })).toEqual({ due: 0, overdue: 0 })
+    expect(memberWeekRequests(person, [mk({ dueDate: '2026-12-03' })], { email: 'yuna@x.com' })).toEqual({ due: 0, overdue: 0 })
+  })
+  it('cardSummary 帶出 week；沒有資料(非主管)時是 null', () => {
+    expect(cardSummary({ person, profile: { weekReq: { due: 2, overdue: 1 } } }).week).toEqual({ due: 2, overdue: 1 })
+    expect(cardSummary({ person, profile: {} }).week).toBeNull()
   })
 })
