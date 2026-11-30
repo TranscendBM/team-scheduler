@@ -98,7 +98,7 @@ export default function SettingsPage() {
       {/* Header */}
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
-          <h2 className="text-xl font-bold text-gray-800">里程碑設定</h2>
+          <h2 className="text-2xl font-bold text-gray-800">里程碑設定</h2>
           <p className="text-sm text-gray-500">依秀展 Loading 程度設定各工作項目的提前週數</p>
         </div>
         {isManager && (
@@ -115,7 +115,7 @@ export default function SettingsPage() {
         )}
       </div>
 
-      <div className="flex-1 overflow-auto p-6 space-y-6 max-w-3xl">
+      <div className="flex-1 overflow-auto p-6 space-y-6">
 
         {/* ── 秀展里程碑（分 loading 等級） ── */}
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">

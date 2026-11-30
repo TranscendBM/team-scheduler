@@ -119,7 +119,7 @@ export default function TradeshowAssignmentsPage() {
   }
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
+    <div className="p-4 sm:p-8">
       <div className="flex items-center justify-between mb-1">
         <h1 className="text-2xl font-bold text-gray-800">負責人與設計師管理</h1>
         <select value={year} onChange={e => setYear(parseInt(e.target.value))}

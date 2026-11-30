@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   Home, BarChart3, TrendingUp, ClipboardList, Users, FilePlus2, FileText,
   FolderOpen, Scale, LineChart, Calendar, Umbrella, Car, Trophy, Settings, PartyPopper,
@@ -54,6 +54,7 @@ export default function Layout() {
   const { user, role, logout, canReview } = useAuth()
   const { canAccess } = usePermissions()
   const { newCount, pendingCount } = useNotifications()
+  const wide = useLocation().pathname.startsWith('/gantt')
 
   // 每個頁面的提示數量:總表=未讀新任務、審核=待審核件數
   const badgeFor = (key) => {
@@ -103,7 +104,7 @@ export default function Layout() {
                     {Icon && <Icon size={18} strokeWidth={1.75} className="shrink-0" />}
                     <span className="flex-1">{label}</span>
                     {badge > 0 && (
-                      <span className="text-[10px] font-bold bg-red-500 text-white rounded-full px-1.5 py-0.5 min-w-[18px] text-center leading-none">
+                      <span className="text-xs font-bold bg-red-500 text-white rounded-full px-1.5 py-0.5 min-w-[18px] text-center leading-none">
                         {badge > 99 ? '99+' : badge}
                       </span>
                     )}
@@ -157,7 +158,10 @@ export default function Layout() {
       {/* Main content */}
       <main className="flex-1 overflow-auto">
         <AssignmentAlertBanner />
-        <Outlet />
+        {/* 所有頁面共用同一個內容寬度(max-w-7xl)；甘特圖是橫向時間軸，需要整個視窗寬，是唯一例外 */}
+        <div className={`h-full w-full mx-auto ${wide ? "" : "max-w-7xl"}`}>
+          <Outlet />
+        </div>
       </main>
     </div>
     </CelebrationProvider>

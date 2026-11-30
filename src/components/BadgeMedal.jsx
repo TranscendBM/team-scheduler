@@ -60,10 +60,6 @@ export default function BadgeMedal({ type = 'design', year, size = 64, title }) 
       <circle cx="50" cy="50" r="36" fill="#fff" />
       <circle cx="50" cy="50" r="36" fill="none" stroke={st.to} strokeOpacity="0.25" strokeWidth="1.5" />
       <Glyph type={type} color={st.to} />
-      {year ? (
-        <text x="50" y="82" textAnchor="middle" fontSize="12" fontWeight="700" fill={st.to}
-          fontFamily="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif">{year}</text>
-      ) : null}
     </svg>
   )
 }

@@ -76,7 +76,7 @@ export default function RequestsDashboardPage() {
   }
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
+    <div className="p-4 sm:p-8">
       <h1 className="text-2xl font-bold text-gray-800 mb-1">設計師儀表板</h1>
       <p className="text-sm text-gray-500 mb-5">監控每位設計師的需求 loading(只計已發稿、設計中，設計確認中不計入;★ 重要案件以 {STAR_WEIGHT} 件計),色塊顯示全部進行中案件,點色塊看詳情</p>
 
@@ -115,7 +115,7 @@ export default function RequestsDashboardPage() {
                 <span className={`inline-block mt-1 text-xs px-2 py-0.5 rounded-full ${LEVEL_BADGE[lv.key]}`}>
                   {items.length === 0 ? '無任務' : `${items.length} 件${stars > 0 ? `（★${stars} 加乘）` : ''} · ${lv.label}`}
                 </span>
-                {waiting > 0 && <p className="text-[11px] text-gray-400 mt-1">另有 {waiting} 件設計確認中(不計入)</p>}
+                {waiting > 0 && <p className="text-note text-gray-400 mt-1">另有 {waiting} 件設計確認中(不計入)</p>}
               </div>
               <div className="flex-1 relative py-2 pr-2 min-h-[52px]">
                 {/* 今天線 */}
@@ -126,7 +126,7 @@ export default function RequestsDashboardPage() {
                 ))}
                 {bars.map((b, i) => (
                   <button key={b.r.id} onClick={() => setDetail(b.r)}
-                    className={`absolute h-5 rounded text-[10px] text-white px-1.5 truncate text-left hover:opacity-80 transition-opacity ${
+                    className={`absolute h-5 rounded text-xs text-white px-1.5 truncate text-left hover:opacity-80 transition-opacity ${
                       b.overdue ? 'bg-red-500' : BAR_COLORS[b.r.status] || 'bg-gray-400'
                     }`}
                     style={{ left: `${b.left}%`, width: `${b.width}%`, top: `${8 + i * 24}px` }}

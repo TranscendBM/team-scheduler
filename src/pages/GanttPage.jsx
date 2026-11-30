@@ -247,7 +247,7 @@ export default function GanttPage() {
 
   const todayOffset = dayOffset(todayDate)
 
-  const LEAVE_BAR_HEIGHT = 14
+  const LEAVE_BAR_HEIGHT = 20
 
   // Pre-compute per person
   const personData = filteredPeople.map(person => {
@@ -281,7 +281,7 @@ export default function GanttPage() {
       {/* Top bar */}
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
-          <h2 className="text-xl font-bold text-gray-800">甘特圖總覽</h2>
+          <h2 className="text-2xl font-bold text-gray-800">甘特圖總覽</h2>
           <p className="text-sm text-gray-500">{filteredPeople.length} 位成員</p>
         </div>
         <div className="flex items-center gap-4">
@@ -462,7 +462,7 @@ export default function GanttPage() {
                           onMouseEnter={(e) => setTooltip({ leave, x: e.clientX, y: e.clientY })}
                           onMouseLeave={() => setTooltip(null)}
                         >
-                          <span className="text-white text-xs font-medium px-1.5 truncate select-none leading-none" style={{ fontSize: 10 }}>
+                          <span className="text-white text-xs font-medium px-1.5 truncate select-none leading-none">
                             {leave.type}
                           </span>
                         </div>
@@ -513,7 +513,7 @@ export default function GanttPage() {
                             const ls = LOADING_COLORS[bar.loadingLevel]
                             return (
                               <span className="text-xs font-bold px-1.5 mr-1 rounded flex-shrink-0 leading-none py-0.5"
-                                style={{ backgroundColor: ls?.bg, color: ls?.text, fontSize: 9 }}>
+                                style={{ backgroundColor: ls?.bg, color: ls?.text }}>
                                 {bar.loadingLevel === '高度' ? '高' : bar.loadingLevel === '中度' ? '中' : '輕'}
                               </span>
                             )
@@ -521,7 +521,7 @@ export default function GanttPage() {
 
                           {/* Artwork done badge */}
                           {bar.artworkDone && (
-                            <span className="text-xs font-bold px-1.5 mr-1 rounded flex-shrink-0 leading-none py-0.5 bg-white/30 text-white" style={{ fontSize: 9 }}>
+                            <span className="text-xs font-bold px-1.5 mr-1 rounded flex-shrink-0 leading-none py-0.5 bg-white/30 text-white">
                               ✓出稿
                             </span>
                           )}

@@ -220,7 +220,7 @@ export default function RequestNewPage() {
 
   if (blocked) {
     return (
-      <div className="p-8 max-w-2xl mx-auto">
+      <div className="p-4 sm:p-8">
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-8 text-center">
           <div className="text-4xl mb-3">🔒</div>
           <p className="text-sm text-amber-700">{blocked}</p>
@@ -233,7 +233,7 @@ export default function RequestNewPage() {
 
   if (done) {
     return (
-      <div className="p-8 max-w-2xl mx-auto">
+      <div className="p-4 sm:p-8">
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-8 text-center">
           <div className="text-4xl mb-3">✅</div>
           <h2 className="text-lg font-semibold text-emerald-800">{editId ? '需求已更新' : '需求已送出'}</h2>
@@ -246,7 +246,7 @@ export default function RequestNewPage() {
   const inputCls = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-200 focus:border-blue-400 outline-none'
 
   return (
-    <div className="p-8 max-w-2xl mx-auto">
+    <div className="p-4 sm:p-8">
       <h1 className="text-2xl font-bold text-gray-800 mb-1">{editId ? '編輯設計需求' : '提交設計需求'}</h1>
       <p className="text-sm text-gray-500 mb-6">
         {editId ? '需求仍在「待審核」狀態,可修改內容;審核後即無法編輯' : '送出後會進入主管審核,狀態預設為「待審核」'}

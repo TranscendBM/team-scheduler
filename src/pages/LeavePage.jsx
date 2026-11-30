@@ -201,7 +201,7 @@ export default function LeavePage() {
       {/* Header */}
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
-          <h2 className="text-xl font-bold text-gray-800">休假預排</h2>
+          <h2 className="text-2xl font-bold text-gray-800">休假預排</h2>
           <p className="text-sm text-gray-500">{baseFiltered.length} 筆休假記錄</p>
         </div>
         <div className="flex items-center gap-3 flex-wrap">

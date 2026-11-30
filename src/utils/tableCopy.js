@@ -7,12 +7,12 @@ import { URGENT_LEAD_DAYS, toLocalDateStr, urgentInfo } from './requestUrgency'
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const cellText = (c) => (c && typeof c === 'object' ? `${c.text ?? ''}${c.sub ? `(${c.sub})` : ''}` : String(c ?? ''))
 
-const TD = 'border:1px solid #bfbfbf;padding:4px 8px;font-size:12px;font-family:Arial,"Microsoft JhengHei",sans-serif;'
+const TD = 'border:1px solid #bfbfbf;padding:4px 8px;font-size:14px;font-family:Arial,"Microsoft JhengHei",sans-serif;'
 
 function cellHtml(c, tag, extra = '') {
   const isObj = c && typeof c === 'object'
   const color = isObj && c.tone === 'red' ? 'color:#dc2626;' : ''
-  const sub = isObj && c.sub ? ` <span style="color:#dc2626;font-size:11px;">(${esc(c.sub)})</span>` : ''
+  const sub = isObj && c.sub ? ` <span style="color:#dc2626;font-size:13.5px;">(${esc(c.sub)})</span>` : ''
   return `<${tag} style="${TD}${extra}${color}">${esc(isObj ? c.text : c)}${sub}</${tag}>`
 }
 
@@ -20,9 +20,9 @@ export function tableToHtml({ title, headers = [], rows = [], foot = [], note = 
   const head = `<tr>${headers.map((h, i) => cellHtml(h, 'th', `background:#f2f2f2;${i === 0 ? 'text-align:left;' : 'text-align:center;'}`)).join('')}</tr>`
   const body = rows.map(r => `<tr>${r.map((c, i) => cellHtml(c, 'td', i === 0 ? 'text-align:left;' : 'text-align:center;')).join('')}</tr>`).join('')
   const tfoot = foot.map(r => `<tr>${r.map((c, i) => cellHtml(c, 'td', `font-weight:bold;background:#f2f2f2;${i === 0 ? 'text-align:left;' : 'text-align:center;'}`)).join('')}</tr>`).join('')
-  return `${title ? `<p style="font-size:14px;font-weight:bold;font-family:Arial,'Microsoft JhengHei',sans-serif;">${esc(title)}</p>` : ''}`
+  return `${title ? `<p style="font-size:16px;font-weight:bold;font-family:Arial,'Microsoft JhengHei',sans-serif;">${esc(title)}</p>` : ''}`
     + `<table style="border-collapse:collapse;">${head}${body}${tfoot}</table>`
-    + `${note ? `<p style="font-size:11px;color:#666;font-family:Arial,'Microsoft JhengHei',sans-serif;">${esc(note)}</p>` : ''}`
+    + `${note ? `<p style="font-size:12px;color:#666;font-family:Arial,'Microsoft JhengHei',sans-serif;">${esc(note)}</p>` : ''}`
 }
 
 export function tableToText({ title, headers = [], rows = [], foot = [], note = '' }) {

@@ -47,7 +47,7 @@ export default function PermissionsPage() {
   if (loading) return <div className="p-8 text-gray-500 text-sm">載入中…</div>
 
   return (
-    <div className="p-8 max-w-3xl mx-auto">
+    <div className="p-4 sm:p-8">
       <h1 className="text-2xl font-bold text-gray-800 mb-1">權限設定</h1>
       <p className="text-sm text-gray-500 mb-6">勾選每個角色能看到的頁面。主管永遠可看全部,不可調整。</p>
 

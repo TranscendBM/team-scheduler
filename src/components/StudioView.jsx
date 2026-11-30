@@ -54,11 +54,11 @@ export default function StudioView({ people, projects, leaves, outings, users = 
       </div>
 
       <div className="relative">
-        <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-[#1d1d1f]">部門工作室</h1>
-        <p className="text-[14px] mt-1 mb-6" style={{ color: GRAY }}>點選同事，看看他近期負責的工作與專案紀念章</p>
+        <h1 className="text-2xl leading-tight font-semibold tracking-tight text-[#1d1d1f]">部門工作室</h1>
+        <p className="text-sm mt-1 mb-6" style={{ color: GRAY }}>點選同事，看看他近期負責的工作與專案紀念章</p>
 
         {rows.length === 0 ? (
-          <p className="text-[14px]" style={{ color: GRAY }}>還沒有成員資料。</p>
+          <p className="text-sm" style={{ color: GRAY }}>還沒有成員資料。</p>
         ) : (
           <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
             {rows.map(({ person, ongoingCount }) => {
@@ -71,7 +71,7 @@ export default function StudioView({ people, projects, leaves, outings, users = 
                     className="studio-tile w-full text-center rounded-[22px] px-2 pt-3 pb-4 bg-white/90 supports-[backdrop-filter]:bg-white/55 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/70 shadow-[0_8px_30px_rgba(0,0,0,0.06)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]">
                     <div className="h-8 flex items-start justify-center">
                       {presence && ps && (
-                        <span className="text-[11px] font-medium rounded-full px-2 py-0.5 max-w-full truncate" style={{ color: ps.color, background: ps.bg }}>{presence.label}</span>
+                        <span className="text-xs font-medium rounded-full px-2 py-0.5 max-w-full truncate" style={{ color: ps.color, background: ps.bg }}>{presence.label}</span>
                       )}
                     </div>
                     <div className="h-[116px] sm:h-[132px] flex items-end justify-center">
@@ -79,8 +79,8 @@ export default function StudioView({ people, projects, leaves, outings, users = 
                         imgClass="max-h-full max-w-full object-contain select-none"
                         fallbackClass="w-20 h-20 text-2xl" />
                     </div>
-                    <p className="text-[16px] font-semibold text-[#1d1d1f] mt-2 truncate">{person.name}</p>
-                    <p className="text-[12px] mt-0.5" style={{ color: ongoingCount > 0 ? '#007AFF' : GRAY }}>
+                    <p className="text-base font-semibold text-[#1d1d1f] mt-2 truncate">{person.name}</p>
+                    <p className="text-note mt-0.5" style={{ color: ongoingCount > 0 ? '#007AFF' : GRAY }}>
                       {person.role === 'designer' ? '設計師' : 'Planner'}{ongoingCount > 0 ? `・進行中 ${ongoingCount}` : ''}
                     </p>
                   </button>

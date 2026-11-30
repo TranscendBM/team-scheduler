@@ -26,8 +26,8 @@ export default function StudioPreview({ people, projects, leaves, outings, manif
       className="block mb-6 rounded-[22px] p-4 bg-white/90 supports-[backdrop-filter]:bg-white/60 backdrop-blur-xl ring-1 ring-black/5 shadow-[0_8px_30px_rgba(0,0,0,0.05)] hover:shadow-[0_12px_34px_rgba(0,0,0,0.09)] transition-shadow"
       style={{ fontFamily: FONT }}>
       <div className="flex items-baseline justify-between mb-2">
-        <h2 className="text-[15px] font-semibold text-[#1d1d1f]">部門工作室</h2>
-        <span className="text-[12px] text-[#007AFF]">進入 ›</span>
+        <h2 className="text-base font-semibold text-[#1d1d1f]">部門工作室</h2>
+        <span className="text-xs text-[#007AFF]">進入 ›</span>
       </div>
       <ul className="flex gap-2 overflow-hidden">
         {shown.map(({ person }) => {
@@ -41,7 +41,7 @@ export default function StudioPreview({ people, projects, leaves, outings, manif
             </li>
           )
         })}
-        {rows.length > MAX && <li className="flex-shrink-0 self-center text-[12px] pl-1" style={{ color: GRAY }}>+{rows.length - MAX}</li>}
+        {rows.length > MAX && <li className="flex-shrink-0 self-center text-note pl-1" style={{ color: GRAY }}>+{rows.length - MAX}</li>}
       </ul>
     </Link>
   )

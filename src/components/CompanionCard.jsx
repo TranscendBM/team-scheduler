@@ -86,7 +86,7 @@ export default function CompanionCard({ name, avatarKey, avatarKeys, modelUrl, p
         <span className="absolute -left-1.5 bottom-6 w-3 h-3 rotate-45 border-l border-b bg-inherit border-inherit" aria-hidden="true" />
         <p>{msg.text}</p>
         {list.length > 1 && (
-          <p className="text-[11px] text-gray-400 mt-1">點我看下一則（{(idx % list.length) + 1}/{list.length}）</p>
+          <p className="text-note text-gray-400 mt-1">點我看下一則（{(idx % list.length) + 1}/{list.length}）</p>
         )}
       </div>
 

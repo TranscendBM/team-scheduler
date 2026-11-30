@@ -217,7 +217,7 @@ export default function ReviewPage() {
   const reviewerOptions = [...designers, ...planners]
 
   return (
-    <div className="p-8 max-w-7xl mx-auto">
+    <div className="p-4 sm:p-8">
       <h1 className="text-2xl font-bold text-gray-800 mb-1">需求審核</h1>
       <p className="text-sm text-gray-500 mb-5">核准並指派設計師(可多位)、填寫注意事項、可變更交期,或駁回</p>
 
@@ -478,7 +478,7 @@ export default function ReviewPage() {
                   <div key={dz.email}>
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span className="text-sm font-medium text-gray-700 truncate">{dz.displayName || dz.email}</span>
-                      <span className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-white text-[11px] font-bold leading-none shrink-0 ${level.color}`}>
+                      <span className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-white text-xs font-bold leading-none shrink-0 ${level.color}`}>
                         {n}
                       </span>
                     </div>
@@ -501,7 +501,7 @@ export default function ReviewPage() {
                         {items.length > 4 && <li className="text-xs text-gray-400">+{items.length - 4} 筆</li>}
                       </ul>
                     )}
-                    {waiting > 0 && <p className="text-[11px] text-gray-400 mt-1">另有 {waiting} 件設計確認中(不計入)</p>}
+                    {waiting > 0 && <p className="text-note text-gray-400 mt-1">另有 {waiting} 件設計確認中(不計入)</p>}
                   </div>
                 )
               })}

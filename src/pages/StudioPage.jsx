@@ -8,7 +8,7 @@ export default function StudioPage() {
   const { isManager } = useAuth()
   const data = useStudioData({ isManager, detail: true })
   return (
-    <div className="p-4 sm:p-8 max-w-6xl mx-auto">
+    <div className="p-4 sm:p-8">
       <StudioView {...data} today={localTodayStr()} />
     </div>
   )

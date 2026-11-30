@@ -74,7 +74,7 @@ function CelebrationLayer({ burst }) {
         )}
       </div>
       {burst.message && (
-        <div role="status" className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] pointer-events-none px-4 py-2 rounded-full text-[13px] font-medium text-[#1d1d1f] bg-white/85 supports-[backdrop-filter]:bg-white/70 backdrop-blur-xl ring-1 ring-black/5 shadow-lg celebrate-toast">
+        <div role="status" className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] pointer-events-none px-4 py-2 rounded-full text-xs font-medium text-[#1d1d1f] bg-white/85 supports-[backdrop-filter]:bg-white/70 backdrop-blur-xl ring-1 ring-black/5 shadow-lg celebrate-toast">
           {burst.message}
         </div>
       )}

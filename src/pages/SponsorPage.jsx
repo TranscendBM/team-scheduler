@@ -250,7 +250,7 @@ export default function SponsorPage() {
       {/* ── Header ── */}
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
-          <h2 className="text-xl font-bold text-gray-800">高中體總贊助管理</h2>
+          <h2 className="text-2xl font-bold text-gray-800">高中體總贊助管理</h2>
           <p className="text-sm text-gray-500">中華民國高中體育總會 · 合約年度：民國 113–115 年（2024–2026）</p>
         </div>
         <a href="https://www.hhsaa.org.tw" target="_blank" rel="noopener noreferrer"
@@ -309,7 +309,7 @@ export default function SponsorPage() {
 
         {/* ══════════ PAYMENT TAB ══════════ */}
         {activeTab === 'payments' && (
-          <div className="space-y-5 max-w-2xl">
+          <div className="space-y-5">
             {[113, 114, 115].map(rocYear => {
               const gregYear = ROC_TO_GREG[rocYear]
               const yearPmts = PAYMENT_SCHEDULE.filter(p => p.contractYear === rocYear)

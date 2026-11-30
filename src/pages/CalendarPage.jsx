@@ -155,7 +155,7 @@ export default function CalendarPage() {
       {/* Header */}
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
-          <h2 className="text-xl font-bold text-gray-800">日曆視圖</h2>
+          <h2 className="text-2xl font-bold text-gray-800">日曆視圖</h2>
           <p className="text-sm text-gray-500">{year} 年 {MONTHS_LABEL[month]}｜僅顯示重要里程碑</p>
         </div>
         <div className="flex items-center gap-2">
@@ -201,11 +201,11 @@ export default function CalendarPage() {
                       className="text-sm px-1.5 py-0.5 rounded flex items-center gap-1 min-w-0"
                       style={{ backgroundColor: ev.color + '18', borderLeft: `2.5px solid ${ev.color}` }}
                       title={`${ev.label}・${ev.sub}`}>
-                      <span className="flex-shrink-0" style={{ fontSize: 11 }}>{ev.dot}</span>
-                      <span className="truncate font-medium" style={{ color: ev.color, fontSize: 12 }}>
+                      <span className="flex-shrink-0" style={{ fontSize: 13.5 }}>{ev.dot}</span>
+                      <span className="truncate font-medium" style={{ color: ev.color, fontSize: 13.5 }}>
                         {ev.label}
                       </span>
-                      <span className="flex-shrink-0 text-gray-500 hidden sm:inline" style={{ fontSize: 11 }}>
+                      <span className="flex-shrink-0 text-gray-500 hidden sm:inline" style={{ fontSize: 13.5 }}>
                         {ev.sub}
                       </span>
                     </div>

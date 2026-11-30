@@ -105,7 +105,7 @@ export default function MyRequestsPage() {
   }
 
   return (
-    <div className="p-8 max-w-3xl mx-auto">
+    <div className="p-4 sm:p-8">
       <h1 className="text-2xl font-bold text-gray-800 mb-1">我的需求</h1>
       <p className="text-sm text-gray-500 mb-5">追蹤你送出的設計需求進度,點擊查看完整內容;待審核時可編輯</p>
 

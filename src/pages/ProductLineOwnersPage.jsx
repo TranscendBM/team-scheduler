@@ -76,12 +76,12 @@ function Row({ r, canEdit, onEdit, onConfirm, onAssign, onHistory }) {
         <div className="min-w-0 flex-1" style={{ minWidth: '12rem' }}>
           <div className="flex items-center gap-2 flex-wrap">
             <p className={`text-sm font-medium ${removed ? 'text-gray-500 line-through' : 'text-gray-800'}`}>{subLabelOf(d)}</p>
-            {d.photoMethod && <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">{d.photoMethod}</span>}
-            {removed && <span className="text-[11px] px-1.5 py-0.5 rounded bg-red-100 text-red-700">預計刪除</span>}
-            {!d.officialListed && <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-200 text-gray-600" title="官網分類頁沒有這個項目">官網未列</span>}
+            {d.photoMethod && <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">{d.photoMethod}</span>}
+            {removed && <span className="text-xs px-1.5 py-0.5 rounded bg-red-100 text-red-700">預計刪除</span>}
+            {!d.officialListed && <span className="text-xs px-1.5 py-0.5 rounded bg-gray-200 text-gray-600" title="官網分類頁沒有這個項目">官網未列</span>}
             {d.confirmed !== true
-              ? <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">待確認</span>
-              : <span className="text-[11px] px-1.5 py-0.5 rounded bg-green-100 text-green-700" title={`${d.confirmedBy || ''} 於 ${fmtTime(d.confirmedAt)} 確認`}>✓ 已確認</span>}
+              ? <span className="text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">待確認</span>
+              : <span className="text-xs px-1.5 py-0.5 rounded bg-green-100 text-green-700" title={`${d.confirmedBy || ''} 於 ${fmtTime(d.confirmedAt)} 確認`}>✓ 已確認</span>}
           </div>
           {(d.aliases || []).length > 0 && <p className="text-xs text-gray-500 mt-0.5">舊稱：{d.aliases.join('、')}</p>}
           {d.note && <p className="text-xs text-gray-500 mt-1 break-words">{d.note}</p>}
@@ -335,7 +335,7 @@ export default function ProductLineOwnersPage() {
     <div className="flex flex-col h-full">
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white gap-3 flex-wrap">
         <div>
-          <h2 className="text-xl font-bold text-gray-800">產品線負責設計師</h2>
+          <h2 className="text-2xl font-bold text-gray-800">產品線負責設計師</h2>
           <p className="text-sm text-gray-500">
             新品 / Class Change 的英文 Mkt Kit(產品圖、PS/PEP、A+ Content)由誰負責。
             {!canEdit && ' 如需調整請聯絡主管。'}
@@ -354,7 +354,7 @@ export default function ProductLineOwnersPage() {
       </div>
 
       <div className="flex-1 overflow-auto p-6">
-        <div className="max-w-4xl mx-auto">
+        <div>
           {canEdit && docs.length === 0 && (
             <div className="mb-5 rounded-xl border border-blue-200 bg-blue-50 px-5 py-4">
               <p className="text-sm font-medium text-blue-800">還沒有任何資料</p>
@@ -385,7 +385,7 @@ export default function ProductLineOwnersPage() {
                 )}
                 {attention !== 'all' && <button onClick={() => setAttention('all')} className="text-xs text-blue-500 hover:underline ml-1">顯示全部</button>}
               </div>
-              <p className="text-[11px] text-gray-500 mt-2">
+              <p className="text-note text-gray-500 mt-2">
                 與官網比對的依據是 {OFFICIAL_CHECKED_AT} 的官網分類快照
                 (<a href="https://tw.transcend-info.com/" target="_blank" rel="noreferrer" className="text-blue-500 hover:underline">tw.transcend-info.com</a>)；官網新增或下架分類後，需要更新系統內的分類清單才會反映。
               </p>
@@ -427,7 +427,7 @@ export default function ProductLineOwnersPage() {
                         <div className="px-4 py-2.5 bg-gray-50 border-b border-gray-100 flex items-center justify-between gap-2 flex-wrap">
                           <a href={categoryUrl(c.line, c.key)} target="_blank" rel="noreferrer"
                             className="text-sm font-medium text-gray-800 hover:text-blue-600">{c.label} <span className="text-xs text-gray-400">↗</span></a>
-                          {c.covered && <span className="text-[11px] text-gray-500">此分類整體由同一組人負責，底下子分類不另列</span>}
+                          {c.covered && <span className="text-note text-gray-500">此分類整體由同一組人負責，底下子分類不另列</span>}
                         </div>
                         <div className="divide-y divide-gray-100">
                           {c.rows.map(r => (
@@ -482,7 +482,7 @@ export default function ProductLineOwnersPage() {
                             <span className={d.status === 'to_remove' ? 'line-through text-gray-500' : ''}>
                               {categoryMeta(d.line, d.category)?.label || d.category}{d.sub ? ` › ${subLabelOf(d)}` : ''}
                             </span>
-                            {d.confirmed !== true && <span className="text-[10px] px-1 rounded bg-amber-100 text-amber-700 flex-shrink-0">待確認</span>}
+                            {d.confirmed !== true && <span className="text-xs px-1 rounded bg-amber-100 text-amber-700 flex-shrink-0">待確認</span>}
                           </li>
                         ))}
                     </ul>

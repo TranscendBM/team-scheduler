@@ -15,27 +15,28 @@ export default function BadgeShelf({ badges, newIds = [], title = '專案紀念�
   return (
     <section style={{ fontFamily: FONT }} aria-label={title}>
       <div className="flex items-baseline justify-between mb-2">
-        <h3 className={`${compact ? 'text-[14px]' : 'text-[15px]'} font-semibold text-[#1d1d1f]`}>{title}</h3>
+        <h3 className={`${compact ? 'text-sm' : 'text-base'} font-semibold text-[#1d1d1f]`}>{title}</h3>
         {badges.length > PREVIEW_COUNT && (
-          <button type="button" onClick={() => setAll(v => !v)} className="text-[12px] text-[#007AFF] hover:underline">
+          <button type="button" onClick={() => setAll(v => !v)} className="text-xs text-[#007AFF] hover:underline">
             {all ? '收合' : '全部 ›'}
           </button>
         )}
       </div>
       {badges.length === 0 ? (
-        <p className="text-[13px] text-[#86868b]">{emptyText}</p>
+        <p className="text-xs text-[#86868b]">{emptyText}</p>
       ) : (
         <ul className={all ? 'grid grid-cols-3 sm:grid-cols-4 gap-x-2 gap-y-3' : 'flex gap-3 overflow-x-auto pb-1 -mx-1 px-1 snap-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'}>
           {list.map(b => (
             <li key={b.id} className={`${all ? '' : 'flex-shrink-0 w-[72px] snap-start'} text-center`}
               title={`${b.name}（${BADGE_TYPE_LABEL[b.type] || ''}・${b.year}${ROLE_LABEL[b.role] ? `・${ROLE_LABEL[b.role]}` : ''}）`}>
               <div className="relative inline-block">
-                <BadgeMedal type={b.type} year={b.year} size={compact ? 52 : 60} title={b.name} />
+                <BadgeMedal type={b.type} size={compact ? 52 : 60} title={b.name} />
                 {fresh.has(b.id) && (
-                  <span className="absolute -top-1 -right-2 text-[10px] font-semibold text-white bg-[#FF3B30] rounded-full px-1.5 py-0.5 leading-none">新</span>
+                  <span className="absolute -top-1 -right-2 text-xs font-semibold text-white bg-[#FF3B30] rounded-full px-1.5 py-0.5 leading-none">新</span>
                 )}
               </div>
-              <p className="text-[11px] leading-tight text-[#1d1d1f] mt-1 line-clamp-2 break-words">{b.name}</p>
+              <p className="text-xs leading-tight text-[#1d1d1f] mt-1 line-clamp-2 break-words">{b.name}</p>
+              <p className="text-note text-[#86868b] mt-0.5">{b.year}</p>
             </li>
           ))}
         </ul>

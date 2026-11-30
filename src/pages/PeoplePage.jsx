@@ -326,7 +326,7 @@ export default function PeoplePage() {
     <div className="flex flex-col h-full">
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
-          <h2 className="text-xl font-bold text-gray-800">人員管理</h2>
+          <h2 className="text-2xl font-bold text-gray-800">人員管理</h2>
           <p className="text-sm text-gray-500">
             {people.length} 位成員{isManager && managerUsers.length > 0 ? `、${managerUsers.length} 位主管帳號` : ''}{isManager && requesterUsers.length > 0 ? `、${requesterUsers.length} 位他部門申請人` : ''}
           </p>
@@ -651,7 +651,7 @@ function PersonCard({ person, assignedProjects, isManager, loginUser, modelUrl, 
             <div className="relative w-24 h-28 flex-shrink-0">
               <CompanionModel src={modelUrl} tone="info" onTap={noop} onError={failModel} label={`${person.name}的 3D 頭像`} />
               <button type="button" onClick={() => setEnlarge(true)} title="放大" aria-label={`放大${person.name}的 3D 頭像`}
-                className="absolute top-1 right-1 w-5 h-5 text-[11px] leading-none rounded-full bg-white/90 text-indigo-600 hover:bg-white shadow">⤢</button>
+                className="absolute top-1 right-1 w-5 h-5 text-xs leading-none rounded-full bg-white/90 text-indigo-600 hover:bg-white shadow">⤢</button>
             </div>
           ) : (
             <div className={circle}>{person.name.charAt(0)}</div>

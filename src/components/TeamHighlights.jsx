@@ -28,7 +28,7 @@ function MemberCard({ person, items, ongoingCount, modelUrl }) {
           <div className="relative w-[112px] h-[136px] flex-shrink-0">
             <CompanionModel src={modelUrl} tone="info" onTap={noop} onError={failModel} label={`${person.name}的 3D 頭像`} />
             <button type="button" onClick={() => setEnlarge(true)} title="放大" aria-label={`放大${person.name}的 3D 頭像`}
-              className="absolute top-0 right-0 w-6 h-6 text-[11px] leading-none rounded-full bg-white/70 backdrop-blur text-gray-600 hover:bg-white shadow-sm transition-colors">⤢</button>
+              className="absolute top-0 right-0 w-6 h-6 text-xs leading-none rounded-full bg-white/70 backdrop-blur text-gray-600 hover:bg-white shadow-sm transition-colors">⤢</button>
           </div>
         ) : (
           <div className="w-16 h-16 rounded-full bg-white/70 text-gray-500 text-xl font-medium flex items-center justify-center flex-shrink-0">
@@ -36,10 +36,10 @@ function MemberCard({ person, items, ongoingCount, modelUrl }) {
           </div>
         )}
         <div className="min-w-0 flex-1">
-          <p className="text-[19px] leading-tight font-semibold text-[#1d1d1f] truncate">{person.name}</p>
-          <p className="text-[13px] mt-0.5" style={{ color: GRAY }}>{person.role === 'designer' ? '設計師' : 'Planner'}</p>
+          <p className="text-lg leading-tight font-semibold text-[#1d1d1f] truncate">{person.name}</p>
+          <p className="text-xs mt-0.5" style={{ color: GRAY }}>{person.role === 'designer' ? '設計師' : 'Planner'}</p>
           {ongoingCount > 0 && (
-            <span className="inline-block mt-1.5 text-[11px] font-medium rounded-full px-2 py-0.5" style={{ color: BLUE, background: 'rgba(0,122,255,0.12)' }}>
+            <span className="inline-block mt-1.5 text-xs font-medium rounded-full px-2 py-0.5" style={{ color: BLUE, background: 'rgba(0,122,255,0.12)' }}>
               進行中 {ongoingCount}
             </span>
           )}
@@ -80,10 +80,10 @@ export default function TeamHighlights({ people, projects, today }) {
       <div className="relative">
       <div className="flex items-baseline justify-between gap-3 mb-4">
         <div className="min-w-0">
-          <h2 className="text-[22px] leading-tight font-semibold tracking-tight text-[#1d1d1f]">團隊近期重點</h2>
-          <p className="text-[13px] mt-0.5" style={{ color: GRAY }}>秀展、活動、報獎、設計專案・進行中與未來三個月</p>
+          <h2 className="text-xl leading-tight font-semibold tracking-tight text-[#1d1d1f]">團隊近期重點</h2>
+          <p className="text-xs mt-0.5" style={{ color: GRAY }}>秀展、活動、報獎、設計專案・進行中與未來三個月</p>
         </div>
-        <Link to="/people" className="text-[13px] whitespace-nowrap hover:underline" style={{ color: BLUE }}>人員管理 ›</Link>
+        <Link to="/people" className="text-xs whitespace-nowrap hover:underline" style={{ color: BLUE }}>人員管理 ›</Link>
       </div>
       <div className="grid gap-3 md:grid-cols-2">
         {rows.map(r => (

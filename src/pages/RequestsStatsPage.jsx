@@ -27,7 +27,7 @@ function Card({ title, value, sub, tone = 'text-gray-800' }) {
     <div className="bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-3">
       <p className="text-xs text-gray-500">{title}</p>
       <p className={`text-2xl font-bold mt-0.5 ${tone}`}>{value}</p>
-      {sub && <p className="text-[11px] text-gray-500 mt-0.5">{sub}</p>}
+      {sub && <p className="text-note text-gray-500 mt-0.5">{sub}</p>}
     </div>
   )
 }
@@ -38,7 +38,7 @@ function Cell({ c, onClick }) {
   return (
     <button onClick={onClick} className="hover:bg-blue-50 rounded px-1.5 py-0.5">
       <span className="font-medium text-gray-800">{c.total}</span>
-      {c.urgent > 0 && <span className="ml-1 text-[11px] text-red-500">🔥{c.urgent}</span>}
+      {c.urgent > 0 && <span className="ml-1 text-xs text-red-500">🔥{c.urgent}</span>}
     </button>
   )
 }
@@ -69,12 +69,12 @@ export default function RequestsStatsPage() {
   return (
     <div className="flex flex-col h-full">
       <div className="px-6 py-4 border-b bg-white">
-        <h2 className="text-xl font-bold text-gray-800">發稿統計</h2>
+        <h2 className="text-2xl font-bold text-gray-800">發稿統計</h2>
         <p className="text-sm text-gray-500">每月各地區的發稿數量與急件數量。發稿日到交期不滿 {URGENT_LEAD_DAYS} 天算急件。</p>
       </div>
 
       <div className="flex-1 overflow-auto p-6">
-        <div className="max-w-6xl mx-auto space-y-5">
+        <div className="space-y-5">
           {error && <p className="text-red-500 text-sm">{error}</p>}
 
           <div className="flex items-center gap-2">
@@ -124,7 +124,7 @@ export default function RequestsStatsPage() {
                   {stats.regions.map(r => (
                     <td key={r} className="text-center px-2 py-2">
                       {stats.totals.byRegion[r].total}
-                      {stats.totals.byRegion[r].urgent > 0 && <span className="ml-1 text-[11px] text-red-500 font-normal">🔥{stats.totals.byRegion[r].urgent}</span>}
+                      {stats.totals.byRegion[r].urgent > 0 && <span className="ml-1 text-xs text-red-500 font-normal">🔥{stats.totals.byRegion[r].urgent}</span>}
                     </td>
                   ))}
                   <td className="text-center px-3 py-2">{stats.totals.total}</td>
@@ -135,7 +135,7 @@ export default function RequestsStatsPage() {
             {stats.regions.length === 0 && <p className="text-xs text-gray-500 px-4 py-4">{year} 年還沒有發稿紀錄</p>}
           </div>
 
-          <p className="text-[11px] text-gray-500 leading-relaxed">
+          <p className="text-note text-gray-500 leading-relaxed">
             統計說明：以需求「提交日」為發稿日，依提交月份歸月；已駁回的不算。急件 = 發稿日到交期的間隔不滿 {URGENT_LEAD_DAYS} 天(同日或已過交期也算)，或提交時手動勾選急件。
             格內紅色 🔥 數字是該格的急件數。點數字可看明細。
             {(stats.skipped.rejected > 0 || stats.skipped.noDate > 0) && ` 目前未計入：已駁回 ${stats.skipped.rejected} 筆${stats.skipped.noDate ? `、缺提交時間 ${stats.skipped.noDate} 筆` : ''}。`}

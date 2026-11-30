@@ -127,7 +127,7 @@ export default function TradeshowListPage() {
   }
 
   return (
-    <div className="p-8 max-w-full mx-auto">
+    <div className="p-4 sm:p-8">
       <div className="flex items-center justify-between mb-1">
         <h1 className="text-2xl font-bold text-gray-800">展覽列表</h1>
         <div className="flex items-center gap-2">
@@ -236,7 +236,7 @@ export default function TradeshowListPage() {
                 <td className={`px-3 py-2 border-r border-gray-100 sticky left-0 bg-inherit font-medium whitespace-nowrap ${ended ? 'text-gray-500' : 'text-gray-800'}`}>
                   {p.name}
                   {p.sheetMissing && (
-                    <span className="ml-2 text-[11px] font-normal px-1.5 py-0.5 rounded bg-amber-100 text-amber-700"
+                    <span className="ml-2 text-xs font-normal px-1.5 py-0.5 rounded bg-amber-100 text-amber-700"
                       title="這場秀展已經不在 Google Sheet 上(可能被改名或刪除)，但仍會被算進場次。請確認後刪除，或保留(若是 App 內自己建的)。">Sheet 已無</span>
                   )}
                 </td>

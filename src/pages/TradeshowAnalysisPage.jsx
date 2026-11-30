@@ -422,7 +422,7 @@ export default function TradeshowAnalysisPage() {
   return (
     <div>
       <nav className="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-gray-200" aria-label="頁面導覽">
-        <div className="max-w-5xl mx-auto px-8 py-2 flex items-center gap-1.5 overflow-x-auto">
+        <div className="px-4 sm:px-8 py-2 flex items-center gap-1.5 overflow-x-auto">
           <span className="text-xs text-gray-500 shrink-0 mr-1">跳到</span>
           {sections.map(([id, label]) => (
             <button key={id} onClick={() => goTo(id)}
@@ -434,7 +434,7 @@ export default function TradeshowAnalysisPage() {
           ))}
         </div>
       </nav>
-    <div className="p-8 max-w-5xl mx-auto">
+    <div className="p-4 sm:p-8">
       <div id="sec-overview" className="scroll-mt-14 flex items-center justify-between mb-1">
         <h1 className="text-2xl font-bold text-gray-800">秀展預算分析</h1>
         <div className="flex items-center gap-1.5">

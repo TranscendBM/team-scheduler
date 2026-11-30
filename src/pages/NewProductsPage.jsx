@@ -221,7 +221,7 @@ export default function NewProductsPage() {
     <div className="flex flex-col h-full">
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
-          <h2 className="text-xl font-bold text-gray-800">新品上官網</h2>
+          <h2 className="text-2xl font-bold text-gray-800">新品上官網</h2>
           <p className="text-sm text-gray-500">只追蹤還沒上官網的新品，標記「已上線」後會移到下方收合區</p>
         </div>
         {canEdit && (
@@ -233,7 +233,7 @@ export default function NewProductsPage() {
       </div>
 
       <div className="flex-1 overflow-auto p-6">
-        <div className="max-w-4xl mx-auto">
+        <div>
           {/* 第一層：產品線 */}
           <div className="flex gap-2 flex-wrap mb-3">
             <button onClick={() => selectLine('all')} className={pillClass(lineFilter === 'all')}>

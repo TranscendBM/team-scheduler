@@ -44,13 +44,13 @@ export default function AssignmentAlertBanner() {
                   className="w-full text-left text-sm text-gray-800 hover:bg-red-100 rounded-lg px-2 py-1.5 transition-colors">
                   {a.kind === 'assigned-to-me' ? (
                     <>
-                      <span className="inline-block text-[10px] font-bold bg-red-500 text-white rounded px-1 py-0.5 mr-1.5 align-middle leading-none">NEW</span>
+                      <span className="inline-block text-xs font-bold bg-red-500 text-white rounded px-1 py-0.5 mr-1.5 align-middle leading-none">NEW</span>
                       <b>{name}</b>
                       <span className="text-gray-500 text-xs ml-1.5">{r.region ? `${r.region} · ` : ''}交期 {r.dueDate || '未指定'}</span>
                     </>
                   ) : (
                     <>
-                      <span className="inline-block text-[10px] font-bold bg-emerald-600 text-white rounded px-1 py-0.5 mr-1.5 align-middle leading-none">已指派</span>
+                      <span className="inline-block text-xs font-bold bg-emerald-600 text-white rounded px-1 py-0.5 mr-1.5 align-middle leading-none">已指派</span>
                       你提交的「<b>{name}</b>」已審核並指派給 {designers || '設計師'}
                     </>
                   )}

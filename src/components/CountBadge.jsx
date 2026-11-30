@@ -8,7 +8,7 @@ const TONES = {
 
 export default function CountBadge({ count, tone = 'red' }) {
   return (
-    <span className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold leading-none ${TONES[tone] || TONES.red}`}>
+    <span className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-xs font-bold leading-none ${TONES[tone] || TONES.red}`}>
       {count}
     </span>
   )

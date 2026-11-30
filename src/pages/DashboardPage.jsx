@@ -211,7 +211,7 @@ export default function DashboardPage() {
   }, [email, meId, projects, today, seenBadges, celebrate])
 
   return (
-    <div className="p-8 max-w-5xl mx-auto">
+    <div className="p-4 sm:p-8">
       <h1 className="text-2xl font-bold text-gray-800 mb-1">{user?.displayName ? `${user.displayName}，你好` : '總覽'}</h1>
       <p className="text-sm text-gray-500 mb-6">登入時的重點資訊一覽</p>
 
@@ -394,7 +394,7 @@ export default function DashboardPage() {
                       </div>
                       <div className="flex items-center gap-2 flex-shrink-0 ml-2">
                         {cd.weekTag && (
-                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 whitespace-nowrap">
+                          <span className="text-xs font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 whitespace-nowrap">
                             {cd.weekTag}
                           </span>
                         )}

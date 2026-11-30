@@ -133,12 +133,12 @@ export default function RotationPage() {
   return (
     <div className="flex flex-col h-full">
       <div className="px-6 py-4 border-b bg-white">
-        <h2 className="text-xl font-bold text-gray-800">輪值設計師</h2>
+        <h2 className="text-2xl font-bold text-gray-800">輪值設計師</h2>
         <p className="text-sm text-gray-500">每月輪值的素材：Transcend Info、IG、工控 DM 各由哪位設計師負責。{!canEdit && ' 如需調整請聯絡主管。'}</p>
       </div>
 
       <div className="flex-1 overflow-auto p-6">
-        <div className="max-w-4xl mx-auto space-y-5">
+        <div className="space-y-5">
           {gaps.length > 0 && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
               <p className="font-medium mb-1">還有輪值沒排</p>
@@ -177,7 +177,7 @@ export default function RotationPage() {
                   className={`px-4 py-3 grid grid-cols-1 sm:grid-cols-[4.5rem_repeat(3,minmax(0,1fr))_4rem] gap-x-3 gap-y-1.5 items-start ${r.isCurrent ? 'bg-blue-50/60' : r.isPast ? 'bg-gray-50/60' : ''}`}>
                   <div className="flex items-center gap-2">
                     <span className={`text-sm font-medium ${r.isPast ? 'text-gray-500' : 'text-gray-800'}`}>{r.label}</span>
-                    {r.isCurrent && <span className="text-[11px] px-1.5 py-0.5 rounded bg-blue-600 text-white">本月</span>}
+                    {r.isCurrent && <span className="text-xs px-1.5 py-0.5 rounded bg-blue-600 text-white">本月</span>}
                   </div>
                   {TRACKS.map(t => (
                     <div key={t.key} className="flex items-center gap-2 sm:block">
@@ -197,7 +197,7 @@ export default function RotationPage() {
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
             <div className="px-4 py-2.5 border-b border-gray-100">
               <p className="text-sm font-semibold text-gray-800">{year} 年輪值次數</p>
-              <p className="text-[11px] text-gray-500">看輪得公不公平；共同負責的月份每個人各算一次。</p>
+              <p className="text-note text-gray-500">看輪得公不公平；共同負責的月份每個人各算一次。</p>
             </div>
             {counts.length === 0 ? (
               <p className="text-xs text-gray-500 px-4 py-3">這一年還沒有輪值紀錄</p>

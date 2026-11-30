@@ -20,8 +20,8 @@ export default function MyNewProductsCard({ items, today }) {
   return (
     <section className="mb-6 rounded-[22px] bg-white p-5 ring-1 ring-black/5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]" style={{ fontFamily: FONT }} aria-label="我負責的新品上官網">
       <div className="flex items-baseline justify-between mb-1">
-        <h2 className="text-[15px] font-semibold text-[#1d1d1f]">我負責的新品上官網 <span className="text-[12px] font-normal" style={{ color: GRAY }}>{items.length} 項進行中</span></h2>
-        <Link to="/new-products" className="text-[12px] text-[#007AFF] hover:underline">查看全部 ›</Link>
+        <h2 className="text-base font-semibold text-[#1d1d1f]">我負責的新品上官網 <span className="text-xs font-normal" style={{ color: GRAY }}>{items.length} 項進行中</span></h2>
+        <Link to="/new-products" className="text-xs text-[#007AFF] hover:underline">查看全部 ›</Link>
       </div>
       <ul>
         {shown.map(p => {
@@ -32,13 +32,13 @@ export default function MyNewProductsCard({ items, today }) {
             <li key={p.id} className="border-b border-black/5 last:border-b-0">
               <Link to="/new-products" className="flex items-center gap-3 py-2.5 hover:bg-black/[0.03] -mx-2 px-2 rounded-lg transition-colors">
                 <div className="min-w-0 flex-1">
-                  <p className="text-[14px] text-[#1d1d1f] truncate">{p.model}</p>
-                  <p className="text-[12px] truncate" style={{ color: GRAY }}>{cat?.label || p.category}</p>
+                  <p className="text-sm text-[#1d1d1f] truncate">{p.model}</p>
+                  <p className="text-xs truncate" style={{ color: GRAY }}>{cat?.label || p.category}</p>
                 </div>
-                <span className="text-[12px] font-medium rounded-full px-2 py-0.5 whitespace-nowrap" style={{ color: ss.color, background: ss.bg }}>
+                <span className="text-xs font-medium rounded-full px-2 py-0.5 whitespace-nowrap" style={{ color: ss.color, background: ss.bg }}>
                   {stageMeta(p.stage).label}・{stageIndex(p.stage) + 1}/{STAGES.length - 1}
                 </span>
-                <span className="text-[12px] whitespace-nowrap tabular-nums w-[84px] text-right"
+                <span className="text-xs whitespace-nowrap tabular-nums w-[84px] text-right"
                   style={{ color: st?.tone === 'overdue' ? '#D70015' : st?.tone === 'soon' ? '#C77700' : GRAY }}>
                   {st?.tone === 'overdue' ? `逾期 ${st.days} 天` : p.launchDate ? `${p.launchDate.slice(5).replace('-', '/')} 上線` : '日期未定'}
                 </span>
@@ -47,7 +47,7 @@ export default function MyNewProductsCard({ items, today }) {
           )
         })}
       </ul>
-      {items.length > MAX && <p className="text-[12px] mt-1" style={{ color: GRAY }}>另有 {items.length - MAX} 項</p>}
+      {items.length > MAX && <p className="text-note mt-1" style={{ color: GRAY }}>另有 {items.length - MAX} 項</p>}
     </section>
   )
 }
