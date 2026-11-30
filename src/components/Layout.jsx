@@ -1,7 +1,7 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   Home, BarChart3, TrendingUp, ClipboardList, Users, FilePlus2, FileText,
-  FolderOpen, Scale, LineChart, Calendar, Umbrella, Car, Trophy, Settings, PartyPopper,
+  FolderOpen, Scale, LineChart, Calendar, Umbrella, Car, Settings, PartyPopper,
   Award, Palette, Shield, PackagePlus, UserCheck, CalendarClock, Sigma, Smile,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
@@ -36,7 +36,6 @@ const NAV_ICONS = {
   outings: Car,
   'new-products': PackagePlus,
   'product-line-owners': UserCheck,
-  sponsor: Trophy,
   people: Users,
   settings: Settings,
   'projects-event': PartyPopper,
