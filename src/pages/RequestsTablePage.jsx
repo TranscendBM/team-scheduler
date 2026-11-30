@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { useSearchParams } from 'react-router-dom'
 import { getDoc, collection, query, where, onSnapshot, doc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -22,9 +23,6 @@ const SORTS = [
   { key: 'created-asc', label: '提交 舊→新' },
 ]
 
-// 專案列表依設計師分組的固定順序，不在清單內的設計師依字母序排在後面，未指派排最後
-const DESIGNER_ORDER = ['Sherry', 'Tingwei', 'Yuna', 'Abby']
-
 export default function RequestsTablePage() {
   const { role, email, regions, canReview } = useAuth()
   const { newIds, markSeen } = useNotifications()
@@ -33,6 +31,8 @@ export default function RequestsTablePage() {
   const [busy, setBusy] = useState(null)
   const [detail, setDetail] = useState(null)
   const [fDesigners, setFDesigners] = useState([])   // 空陣列 = 不篩選
+  // 專案列表依設計師分組的順序：跟「人員管理」的 ↑↓ 排序一致，不在清單內的設計師依字母序排在後面，未指派排最後
+  const { designerOrder } = usePeopleOrder()
   const [fStatuses, setFStatuses] = useState([])
   const [fRegions, setFRegions] = useState([])
   const [sort, setSort] = useState('due-asc')
@@ -62,7 +62,7 @@ export default function RequestsTablePage() {
     return () => { unsub(); setRows([]) }
   }, [role, email, regions, canReview])
 
-  // 設計師自行新增工作時要帶自己的顯示名稱；分組/篩選都靠這個名稱對得上 DESIGNER_ORDER
+  // 設計師自行新增工作時要帶自己的顯示名稱；分組/篩選都靠這個名稱對得上設計師順序(人員管理的姓名)
   useEffect(() => {
     if (role !== 'designer' || !email) return
     getDoc(doc(db, 'users', email))
@@ -342,7 +342,7 @@ export default function RequestsTablePage() {
           {active.length === 0 ? (
             table([], false, '目前沒有進行中的需求')
           ) : (
-            groupByDesigner(active, DESIGNER_ORDER).map(([designer, list]) => (
+            groupByDesigner(active, designerOrder).map(([designer, list]) => (
               <div key={designer} className="mb-6">
                 <h2 className="flex items-center gap-1.5 text-sm font-semibold text-gray-600 mb-2">
                   {designer}
@@ -361,7 +361,7 @@ export default function RequestsTablePage() {
                 已結案
                 <CountBadge count={done.length} tone="gray" />
               </button>
-              {doneOpen && groupByDesigner(done, DESIGNER_ORDER).map(([designer, list]) => (
+              {doneOpen && groupByDesigner(done, designerOrder).map(([designer, list]) => (
                 <div key={designer} className="mb-4">
                   <h3 className="flex items-center gap-1.5 text-xs font-medium text-gray-500 mb-2">
                     {designer}

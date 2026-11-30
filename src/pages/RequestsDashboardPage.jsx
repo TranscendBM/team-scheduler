@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { usePeopleOrder } from '../utils/usePeopleOrder'
+import { sortByNameOrder } from '../utils/peopleOrder'
 import { collection, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 import { statusMeta, ACTIVE_STATUSES } from '../utils/requestConstants'
@@ -7,12 +9,6 @@ import { loadItems, loadScore, loadLevel, waitingCount, STAR_WEIGHT } from '../u
 import RequestDetailModal from '../components/RequestDetailModal'
 
 const DAY = 24 * 60 * 60 * 1000
-// 設計師固定顯示順序，清單外的設計師依字母序排在後面
-const DESIGNER_ORDER = ['Sherry', 'Tingwei', 'Yuna', 'Abby', 'Elvis-Designer', 'Elvis']
-function designerRank(name) {
-  const i = DESIGNER_ORDER.indexOf(name)
-  return i === -1 ? 999 : i
-}
 const BAR_COLORS = {
   assigned: 'bg-blue-400',
   in_progress: 'bg-indigo-500',
@@ -38,18 +34,16 @@ const LEVEL_BADGE = {
 }
 
 export default function RequestsDashboardPage() {
-  const [designers, setDesigners] = useState([])
+  const [designersRaw, setDesigners] = useState([])
   const [requests, setRequests] = useState([])
   const [detail, setDetail] = useState(null)
+  // 設計師顯示順序：跟「人員管理」的 ↑↓ 排序一致(不在清單內的排後面，依姓名)
+  const { designerOrder } = usePeopleOrder()
+  const designers = sortByNameOrder(designersRaw, d => d.displayName, designerOrder)
 
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'users'), snap =>
-      setDesigners(snap.docs.map(d => d.data())
-        .filter(u => u.role === 'designer' && u.active !== false)
-        .sort((a, b) => {
-          const ra = designerRank(a.displayName), rb = designerRank(b.displayName)
-          return ra !== rb ? ra - rb : (a.displayName || '').localeCompare(b.displayName || '')
-        })))
+      setDesigners(snap.docs.map(d => d.data()).filter(u => u.role === 'designer' && u.active !== false)))
     const u2 = onSnapshot(collection(db, 'requests'), snap =>
       setRequests(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     return () => { u1(); u2() }

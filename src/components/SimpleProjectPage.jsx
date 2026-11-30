@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { sortPeople } from '../utils/peopleOrder'
 import { useSearchParams } from 'react-router-dom'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -125,8 +126,9 @@ export default function SimpleProjectPage({ type, typeLabel, subtypeOptions, sub
   if (!years.includes(filterYear)) years.push(filterYear)
   years.sort()
 
-  const designers = people.filter(p => p.role === 'designer')
-  const planners = people.filter(p => p.role === 'planner')
+  // 順序跟「人員管理」的 ↑↓ 排序一致
+  const designers = sortPeople(people.filter(p => p.role === 'designer'))
+  const planners = sortPeople(people.filter(p => p.role === 'planner'))
   const canSave = !!form.name && !!form.startDate && !!form.endDate
 
   return (

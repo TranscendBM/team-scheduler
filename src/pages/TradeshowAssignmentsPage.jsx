@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { sortPeople } from '../utils/peopleOrder'
 import { collection, onSnapshot, doc, updateDoc, setDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -39,8 +40,9 @@ export default function TradeshowAssignmentsPage() {
   }, [])
 
   const year = pickedYear ?? defaultAnalysisYear(projects, today)
-  const designers = people.filter(p => p.role === 'designer').sort((a, b) => a.name.localeCompare(b.name, 'zh-TW'))
-  const planners = people.filter(p => p.role === 'planner').sort((a, b) => a.name.localeCompare(b.name, 'zh-TW'))
+  // 順序跟「人員管理」的 ↑↓ 排序一致
+  const designers = sortPeople(people.filter(p => p.role === 'designer'))
+  const planners = sortPeople(people.filter(p => p.role === 'planner'))
 
   const years = [...new Set(projects.map(p => p.year).filter(Boolean))].sort()
   if (!years.includes(year)) years.push(year)

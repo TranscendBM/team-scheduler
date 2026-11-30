@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { usePeopleOrder } from '../utils/usePeopleOrder'
+import { sortByNameOrder } from '../utils/peopleOrder'
 import { collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -28,8 +30,8 @@ function localDateStr(d) {
 export default function ReviewPage() {
   const { email, isManager, isDelegatedReviewer, reviewDelegation } = useAuth()
   const [requests, setRequests] = useState([])
-  const [designers, setDesigners] = useState([])
-  const [planners, setPlanners] = useState([])
+  const [designersRaw, setDesigners] = useState([])
+  const [plannersRaw, setPlanners] = useState([])
   const [tab, setTab] = useState('pending')
   const [drafts, setDrafts] = useState({})
   const [busy, setBusy] = useState(null)
@@ -39,6 +41,10 @@ export default function ReviewPage() {
   const [delegateEndDate, setDelegateEndDate] = useState('')
   const [delegateBusy, setDelegateBusy] = useState(false)
   const [delegateErr, setDelegateErr] = useState('')
+  // 設計師、Planner 的顯示順序：跟「人員管理」的 ↑↓ 排序一致(指派按鈕、工作量面板、代理人選單都照這個順序)
+  const { designerOrder, plannerOrder } = usePeopleOrder()
+  const designers = sortByNameOrder(designersRaw, d => d.displayName, designerOrder)
+  const planners = sortByNameOrder(plannersRaw, p => p.displayName, plannerOrder)
 
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'requests'), snap => {

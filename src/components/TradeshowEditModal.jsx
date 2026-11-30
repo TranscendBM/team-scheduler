@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { sortPeople } from '../utils/peopleOrder'
 import { collection, addDoc, updateDoc, doc, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 import { getWorkStart, getLoadingLevel, LOADING_COLORS, DEFAULT_RULES } from '../utils/milestoneUtils'
@@ -92,8 +93,9 @@ export default function TradeshowEditModal({ project, people, rules, onClose, on
     return next
   }
 
-  const designers = people.filter(p => p.role === 'designer')
-  const planners = people.filter(p => p.role === 'planner')
+  // 順序跟「人員管理」的 ↑↓ 排序一致
+  const designers = sortPeople(people.filter(p => p.role === 'designer'))
+  const planners = sortPeople(people.filter(p => p.role === 'planner'))
   const canSave = !!form.name && !!form.startDate && !!form.endDate
 
   function toggleAssignment(personId, role) {

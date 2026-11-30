@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
+import { comparePeople } from '../utils/peopleOrder'
 import { useNavigate } from 'react-router-dom'
 import { collection, onSnapshot, doc, getDoc } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -242,10 +243,7 @@ export default function GanttPage() {
 
   const filteredPeople = people
     .filter(p => filterRole === 'all' || p.role === filterRole)
-    .sort((a, b) => {
-      if (a.role !== b.role) return a.role === 'designer' ? -1 : 1
-      return a.name.localeCompare(b.name, 'zh-TW')
-    })
+    .sort(comparePeople) // 設計師在前，同組依「人員管理」的 ↑↓ 順序
 
   const todayOffset = dayOffset(todayDate)
 

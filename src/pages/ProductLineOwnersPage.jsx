@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
+import { usePeopleOrder } from '../utils/usePeopleOrder'
+import { sortByNameOrder } from '../utils/peopleOrder'
 import { collection, onSnapshot, doc, writeBatch, serverTimestamp } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -9,8 +11,6 @@ import {
   validateRow, customSubKey, buildSeedPlan, ownerNames, ownerKey, PHOTO_METHODS, STATUSES, SEED_ROWS, CUSTOM_SUB_PREFIX,
 } from '../utils/productLineOwners'
 
-const KNOWN_ORDER = ['Sherry', 'Tingwei', 'Yuna', 'Abby']
-const orderRank = (n) => { const i = KNOWN_ORDER.indexOf(n); return i === -1 ? 99 : i }
 
 const pillClass = (active) =>
   `text-sm px-3 py-1.5 rounded-full transition-colors ${
@@ -109,6 +109,7 @@ export default function ProductLineOwnersPage() {
   const { isManager, email: myEmail, user } = useAuth()
   const canEdit = isManager
   const myName = user?.displayName || myEmail || ''
+  const { designerOrder } = usePeopleOrder() // 設計師順序：跟「人員管理」的 ↑↓ 排序一致
 
   const [docs, setDocs] = useState([])
   const [history, setHistory] = useState([])
@@ -144,10 +145,9 @@ export default function ProductLineOwnersPage() {
     return () => { unsub(); setUsers([]) }
   }, [isManager])
 
-  const designers = useMemo(() => users
+  const designers = useMemo(() => sortByNameOrder(users
     .filter(u => u.role === 'designer' && u.active !== false)
-    .map(u => ({ email: u.id, name: u.displayName || u.id }))
-    .sort((a, b) => orderRank(a.name) - orderRank(b.name) || a.name.localeCompare(b.name)), [users])
+    .map(u => ({ email: u.id, name: u.displayName || u.id })), d => d.name, designerOrder), [users, designerOrder])
 
   const model = useMemo(() => buildModel(docs), [docs])
   const { stats } = model
@@ -155,8 +155,8 @@ export default function ProductLineOwnersPage() {
   const designerNamesAll = useMemo(() => {
     const set = new Set(designers.map(d => d.name))
     for (const d of docs) for (const n of ownerNames(d.owners)) set.add(n)
-    return [...set].sort((a, b) => orderRank(a) - orderRank(b) || a.localeCompare(b))
-  }, [designers, docs])
+    return sortByNameOrder([...set], n => n, designerOrder)
+  }, [designers, docs, designerOrder])
 
   // ── 篩選 ──
   const rowVisible = (r) => {

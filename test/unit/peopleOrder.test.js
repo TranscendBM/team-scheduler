@@ -69,3 +69,30 @@ describe('部門工作室 / 團隊區塊套用同一個順序', () => {
     expect(r.map(x => x.person.id)).toEqual(['b', 'a', 'p'])
   })
 })
+
+import { designerNameOrder, plannerNameOrder, nameRank, sortByNameOrder } from '../../src/utils/peopleOrder.js'
+
+describe('用名字順序排序(給只有使用者帳號的頁面)', () => {
+  const people = [P('a', 'Abe', 'designer', 30), P('b', 'Bob', 'designer', 10), P('p', 'Amy', 'planner', 20), P('q', 'Zed', 'planner', 10), P('c', 'Cat', 'designer')]
+  it('設計師、Planner 各自的姓名順序，依人員管理設定的順序', () => {
+    expect(designerNameOrder(people)).toEqual(['Bob', 'Abe', 'Cat'])
+    expect(plannerNameOrder(people)).toEqual(['Zed', 'Amy'])
+    expect(designerNameOrder(undefined)).toEqual([])
+  })
+  it('nameRank：不分大小寫與前後空白；不在清單回傳 Infinity', () => {
+    expect(nameRank(' bob ', ['Bob', 'Abe'])).toBe(0)
+    expect(nameRank('ABE', ['Bob', 'Abe'])).toBe(1)
+    expect(nameRank('Nobody', ['Bob'])).toBe(Infinity)
+    expect(nameRank('x', undefined)).toBe(Infinity)
+  })
+  it('sortByNameOrder：清單內照順序，清單外排後面(彼此依姓名)；不改動原陣列', () => {
+    const users = [{ displayName: 'Cat' }, { displayName: 'Zoe' }, { displayName: 'Abe' }, { displayName: 'Bob' }, { displayName: 'Ann' }]
+    const r = sortByNameOrder(users, u => u.displayName, ['Bob', 'Abe', 'Cat'])
+    expect(r.map(u => u.displayName)).toEqual(['Bob', 'Abe', 'Cat', 'Ann', 'Zoe'])
+    expect(users.map(u => u.displayName)).toEqual(['Cat', 'Zoe', 'Abe', 'Bob', 'Ann'])
+  })
+  it('沒有順序清單時依姓名；沒資料不會噴錯', () => {
+    expect(sortByNameOrder([{ n: 'b' }, { n: 'a' }], x => x.n, []).map(x => x.n)).toEqual(['a', 'b'])
+    expect(sortByNameOrder(undefined, x => x, [])).toEqual([])
+  })
+})

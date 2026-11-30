@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { sortPeople } from '../utils/peopleOrder'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -67,7 +68,7 @@ export default function LeavePage() {
 
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'people'), snap =>
-      setPeople(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name))))
+      setPeople(sortPeople(snap.docs.map(d => ({ id: d.id, ...d.data() })))))
     const u2 = onSnapshot(collection(db, 'leaves'), snap =>
       setLeaves(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     return () => { u1(); u2() }

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
+import { usePeopleOrder } from '../utils/usePeopleOrder'
+import { sortByNameOrder } from '../utils/peopleOrder'
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -9,8 +11,6 @@ import {
   buildYearModel, upcomingGaps, countByDesigner, buildPayload,
 } from '../utils/designRotation'
 
-const KNOWN_ORDER = ['Sherry', 'Tingwei', 'Yuna', 'Abby']
-const orderRank = (n) => { const i = KNOWN_ORDER.indexOf(n); return i === -1 ? 99 : i }
 
 const inputCls = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500'
 const TRACK_TONE = {
@@ -65,6 +65,7 @@ export default function RotationPage() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [actionError, setActionError] = useState('')
+  const { designerOrder } = usePeopleOrder() // 設計師順序：跟「人員管理」的 ↑↓ 排序一致
 
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'designRotations'), snap => setDocs(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
@@ -78,14 +79,13 @@ export default function RotationPage() {
     return () => { unsub(); setUsers([]) }
   }, [isManager])
 
-  const designers = useMemo(() => users
+  const designers = useMemo(() => sortByNameOrder(users
     .filter(u => u.role === 'designer' && u.active !== false)
-    .map(u => ({ email: u.id, name: u.displayName || u.id }))
-    .sort((a, b) => orderRank(a.name) - orderRank(b.name) || a.name.localeCompare(b.name)), [users])
+    .map(u => ({ email: u.id, name: u.displayName || u.id })), d => d.name, designerOrder), [users, designerOrder])
 
   const rows = useMemo(() => buildYearModel(docs, year, todayMonth), [docs, year, todayMonth])
   const gaps = useMemo(() => upcomingGaps(docs, todayMonth, 1), [docs, todayMonth])
-  const counts = useMemo(() => countByDesigner(docs, year, KNOWN_ORDER), [docs, year])
+  const counts = useMemo(() => countByDesigner(docs, year, designerOrder), [docs, year, designerOrder])
   const thisMonth = useMemo(() => buildYearModel(docs, Number(todayMonth.slice(0, 4)), todayMonth).find(r => r.isCurrent), [docs, todayMonth])
   const nextKey = shiftMonth(todayMonth, 1)
   const nextMonth = useMemo(() => buildYearModel(docs, Number(nextKey.slice(0, 4)), todayMonth).find(r => r.key === nextKey), [docs, nextKey, todayMonth])

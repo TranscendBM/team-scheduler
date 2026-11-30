@@ -32,3 +32,25 @@ export function reorderGroup(group, id, dir) {
     .filter(u => u.prev !== u.sortOrder)
     .map(({ id: uid, sortOrder }) => ({ id: uid, sortOrder }))
 }
+
+// ── 用名字排序(給只有「使用者帳號」、沒有人員資料的頁面用)──
+// 審核頁、設計師儀表板、輪值頁、產品線負責人頁的設計師清單來自 users(登入帳號)，顯示名稱就是人員管理的姓名；
+// 所以把人員管理排好的「姓名順序」拿來當標準，這些頁面照這個順序排，不再各自寫死 Sherry、Tingwei…
+export const designerNameOrder = (people) => sortPeople((people || []).filter(p => p?.role === 'designer')).map(p => p.name)
+export const plannerNameOrder = (people) => sortPeople((people || []).filter(p => p?.role === 'planner')).map(p => p.name)
+
+const low = (s) => String(s || '').trim().toLowerCase()
+
+// 這個名字在順序清單裡排第幾(不分大小寫、前後空白)；不在清單裡回傳 Infinity(排在後面)
+export function nameRank(name, order) {
+  const i = (order || []).findIndex(n => low(n) === low(name))
+  return i === -1 ? Infinity : i
+}
+
+// 依名字順序排序：清單內的照順序，清單外的排後面(彼此依姓名)。不改動原本的陣列
+export function sortByNameOrder(list, getName, order) {
+  return [...(list || [])].sort((a, b) => {
+    const ra = nameRank(getName(a), order), rb = nameRank(getName(b), order)
+    return (ra === rb ? 0 : ra < rb ? -1 : 1) || String(getName(a) || '').localeCompare(String(getName(b) || ''), 'zh-TW')
+  })
+}
