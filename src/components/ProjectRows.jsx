@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { tbdLabel, daysBetween } from '../utils/tradeshowCountdown'
 
 // 「近期負責的工作」清單列(iOS 清單風格)：類型色點、類型、專案名稱、日期、›。
-// 主管儀表板的團隊區塊(TeamHighlights)與部門工作室的成員面板共用。
+// 部門工作室(儀表板)的成員面板用。
 export const PROJECT_LINKS = { tradeshow: '/tradeshow-list', event: '/projects/event', award: '/projects/award', design: '/projects/design', seasonal_kv: '/projects/design' }
 export const PROJECT_TYPE_NAME = { tradeshow: '秀展', event: '活動', award: '報獎', design: '設計', seasonal_kv: '設計' }
 // iOS 系統色：藍、橘、綠、紫

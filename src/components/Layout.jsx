@@ -2,7 +2,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   Home, BarChart3, TrendingUp, ClipboardList, Users, FilePlus2, FileText,
   FolderOpen, Scale, LineChart, Calendar, Umbrella, Car, Settings, PartyPopper,
-  Award, Palette, Shield, PackagePlus, UserCheck, CalendarClock, Sigma, Smile,
+  Award, Palette, Shield, PackagePlus, UserCheck, CalendarClock, Sigma,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { usePermissions } from '../contexts/PermissionsContext'
@@ -20,7 +20,6 @@ const ROLE_LABELS = { manager: '主管', designer: '設計師', planner: 'Planne
 // 本身的資料(PermissionsPage.jsx 的權限矩陣仍沿用原本的 emoji，不在這次異動範圍)。
 const NAV_ICONS = {
   'my-dashboard': Home,
-  studio: Smile,
   gantt: BarChart3,
   'tradeshow-analysis': TrendingUp,
   'tradeshow-list': ClipboardList,

@@ -9,14 +9,14 @@ import { TYPE_COLORS, TYPE_LABELS } from '../utils/milestoneUtils'
 import { addDays, showCountdown, tbdLabel } from '../utils/tradeshowCountdown'
 import RequestDetailModal from '../components/RequestDetailModal'
 import CompanionCard from '../components/CompanionCard'
-import TeamHighlights from '../components/TeamHighlights'
+import StudioView from '../components/StudioView'
+import { useStudioData } from '../utils/useStudioData'
 import UpNextCard from '../components/UpNextCard'
 import MyNewProductsCard from '../components/MyNewProductsCard'
 import NewProductPipeline from '../components/NewProductPipeline'
 import { ownersForProduct, isOwnerMe } from '../utils/productLineOwners'
 import { NP_PLANNER_PATH, isNewProductPlanner, plannerNewProducts } from '../utils/newProductPlanner'
 import BadgeShelf from '../components/BadgeShelf'
-import { HomeStudioPreview } from '../components/StudioPreview'
 import { useCelebration } from '../components/Celebration'
 import { buildUpNext } from '../utils/upNext'
 import { memberRotation } from '../utils/memberProfile'
@@ -56,6 +56,8 @@ function projectBlock(icon, label, list, linkTo, emptyText) {
 
 export default function DashboardPage() {
   const { user, email, role } = useAuth()
+  // 部門工作室(整合在儀表板)：全部組員的卡片與詳細面板。他部門申請人看不到團隊資料，不訂閱
+  const studio = useStudioData({ enabled: role !== 'requester', isManager: role === 'manager', detail: true })
   const [people, setPeople] = useState([])
   const [projects, setProjects] = useState([])
   const [myRequests, setMyRequests] = useState([])         // planner：我送出的需求
@@ -251,7 +253,7 @@ export default function DashboardPage() {
           <BadgeShelf badges={myBadges} newIds={newBadgeIds} />
         </div>
       )}
-      {isTeamMember && <HomeStudioPreview today={today} />}
+      {role !== 'requester' && <div className="mb-6"><StudioView {...studio} isManager={role === 'manager'} today={today} /></div>}
 
       {role !== 'manager' && role !== 'requester' && !me && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 mb-6 text-sm text-amber-700">
@@ -337,9 +339,6 @@ export default function DashboardPage() {
       {/* 主管：近三個月秀展清單 + 活動／報獎／設計（各自獨立區塊）+ 未來一個月休假預排 */}
       {role === 'manager' && (
         <>
-          {/* 全部組員的頭像 + 各自近期負責的大型工作／專案 */}
-          <TeamHighlights people={people} projects={projects} today={today} />
-
           <NewProductPipeline products={activeNewProducts} today={npToday} />
           <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
             <div className="flex items-center justify-between mb-3">

@@ -61,7 +61,7 @@ export default function StudioView({ people, projects, leaves, outings, users = 
       </div>
 
       <div className="relative">
-        <h1 className="text-2xl leading-tight font-semibold tracking-tight text-[#1d1d1f]">部門工作室</h1>
+        <h2 className="text-2xl leading-tight font-semibold tracking-tight text-[#1d1d1f]">部門工作室</h2>
         <p className="text-sm mt-1 mb-6" style={{ color: GRAY }}>點選同事，看看他近期負責的工作與專案紀念章</p>
 
         {rows.length === 0 ? (
