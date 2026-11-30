@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Link } from 'react-router-dom'
 import CompanionModel from './CompanionModel'
 import ProjectRows from './ProjectRows'
 import BadgeShelf from './BadgeShelf'
 import { PRESENCE_STYLE } from '../utils/presence'
 import { categoryMeta, launchStatus, stageMeta } from '../utils/newProducts'
+import { statusMeta } from '../utils/requestConstants'
 
 const GRAY = '#86868b'
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", "Microsoft JhengHei", sans-serif'
@@ -27,10 +29,11 @@ const Chip = ({ children }) => (
 
 // 工作室點選某位同事後的面板：手機是從底部滑出的抽屜，桌面是右側的寬面板。
 // 內容：可旋轉的 3D 角色(這時才載入模型)、友善狀態、負責範圍(設計師=產品分類、Planner=地區)、
-// 近期行程(休息/出差/外出)、他近期負責的工作(進行中與即將開始，含職務與地點)、新品上官網(設計師)、專案紀念章(全部，不顯示總數)。
+// 近期行程(休息/出差/外出)、他近期負責的工作(進行中與即將開始，含職務與地點)、設計輪值、標了星號的客製化需求(只有主管看得到)、
+// 新品上官網(設計師)、專案紀念章(全部，不顯示總數)。
 // 用 portal 掛在 body 底下，不受毛玻璃卡片的 backdrop-filter 影響。
 export default function MemberPanel({ person, items, modelUrl, presence, badges, extra = {}, onClose }) {
-  const { today, contactEmail, schedule = [], categories = [], newProducts = [], regions = [] } = extra
+  const { today, contactEmail, schedule = [], categories = [], newProducts = [], regions = [], rotation = [], starred = [] } = extra
   const [failedUrl, setFailedUrl] = useState('')
   // 載入失敗時留一筆主控台紀錄(網址)，面板上也會直接說明原因，不再只是安靜地退回圓圈
   const failModel = useCallback(() => { console.warn('部門工作室：3D 角色載入失敗', modelUrl); setFailedUrl(modelUrl) }, [modelUrl])
@@ -138,6 +141,43 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
               </>
             )}
           </Section>
+
+          {isDesigner && rotation.length > 0 && (
+            <Section title="輪值" hint="Transcend Info・IG・工控 DM・本月起三個月">
+              <ul className="mt-2 border-t border-black/5">
+                {rotation.map(r => (
+                  <li key={r.month} className="flex items-center gap-3 py-2.5 border-b border-black/5 last:border-b-0 text-[14px]">
+                    <span className="w-12 flex-shrink-0 tabular-nums" style={{ color: GRAY }}>{r.label}</span>
+                    <span className="flex-1 flex flex-wrap gap-1.5">{r.tracks.map(t => <Chip key={t}>{t}</Chip>)}</span>
+                    {r.current && <span className="text-[11px] font-medium rounded-full px-2 py-0.5" style={{ color: '#007AFF', background: 'rgba(0,122,255,0.10)' }}>本月</span>}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
+          {isDesigner && starred.length > 0 && (
+            <Section title="重點客製化需求" hint="已標星號・還沒結案">
+              <ul className="mt-2 border-t border-black/5">
+                {starred.map(r => (
+                  <li key={r.id} className="border-b border-black/5 last:border-b-0">
+                    <Link to="/requests" className="flex items-start gap-2.5 py-3 hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
+                      <span className="text-[#FFB800] text-[15px] leading-5 flex-shrink-0" aria-label="已標星號">★</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[14px] text-[#1d1d1f] break-words">{r.name}</span>
+                        <span className="block text-[12px] mt-0.5" style={{ color: GRAY }}>{[r.region, statusMeta(r.status).label].filter(Boolean).join('・')}</span>
+                      </span>
+                      <span className="text-right whitespace-nowrap flex-shrink-0">
+                        <span className="block text-[13px] tabular-nums text-[#1d1d1f]">{r.dueDate ? `${r.dueDate.slice(5).replace('-', '/')} 交` : '交期未填'}</span>
+                        {r.late > 0 && <span className="block text-[11px] mt-0.5 text-[#D70015]">逾期 {r.late} 天</span>}
+                      </span>
+                      <span className="text-[#c7c7cc] text-sm leading-none mt-1" aria-hidden="true">›</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
 
           {isDesigner && newProducts.length > 0 && (
             <Section title="新品上官網" hint="他負責的新品・進行中">

@@ -16,7 +16,7 @@ function dayLabel(date, today) {
 }
 
 // → [{ key, tag, title, when, tone: 'overdue' | 'now' | 'soon' | 'normal', link }]
-export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], upcomingShows = [], myProjects = [], newProducts = [], horizonDays = 30, limit = 6 }) {
+export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], upcomingShows = [], myProjects = [], newProducts = [], rotation = [], horizonDays = 30, limit = 6 }) {
   const horizon = addDays(today, horizonDays)
   const rows = []
 
@@ -24,7 +24,7 @@ export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], u
     if (!OVERDUE_WATCH_STATUSES.includes(r.status) || !r.dueDate) continue // 設計確認中是在等對方，不算我的待辦
     const late = overdueDays(r, today)
     rows.push({
-      key: `req-${r.id}`, tag: '發稿', title: r.projectName || r.title || '(未命名)', sort: r.dueDate,
+      key: `req-${r.id}`, tag: '發稿', title: `${r.important ? '★ ' : ''}${r.projectName || r.title || '(未命名)'}`, sort: r.dueDate,
       when: late > 0 ? `逾期 ${late} 天` : dayLabel(r.dueDate, today),
       tone: late > 0 ? 'overdue' : daysBetween(today, r.dueDate) <= 3 ? 'soon' : 'normal', link: LINK.request,
     })
@@ -50,6 +50,14 @@ export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], u
       key: `proj-${p.id}`, tag: TYPE_NAME[p.type] || '專案', title: p.name,
       sort: ongoing ? '0000' : start, when: ongoing ? '進行中' : dayLabel(start, today),
       tone: ongoing ? 'now' : daysBetween(today, start) <= 7 ? 'soon' : 'normal', link: LINK[p.type] || LINK.event,
+    })
+  }
+
+  // 輪值(Transcend Info / IG / 工控 DM)：本月是進行中，下個月先預告。rotation 由 memberRotation 推導
+  for (const r of rotation) {
+    rows.push({
+      key: `rot-${r.month}`, tag: '輪值', title: r.tracks.join('、'), sort: r.current ? '0000' : r.month,
+      when: r.current ? '本月' : `${r.label}`, tone: r.current ? 'now' : 'normal', link: '/projects/design?tab=rotation',
     })
   }
 

@@ -17,6 +17,7 @@ import BadgeShelf from '../components/BadgeShelf'
 import { HomeStudioPreview } from '../components/StudioPreview'
 import { useCelebration } from '../components/Celebration'
 import { buildUpNext } from '../utils/upNext'
+import { memberRotation } from '../utils/memberProfile'
 import { deriveBadges, diffNewBadges, loadSeenBadges, saveSeenBadges } from '../utils/badges'
 import { buildCompanionMessages, avatarKey, avatarKeys } from '../utils/companionMessages'
 import { STAGES, lineMeta, categoryMeta, isLive, stageMeta, launchStatus, sortByLaunch, countByStage, localTodayStr } from '../utils/newProducts'
@@ -63,6 +64,7 @@ export default function DashboardPage() {
   const [leaves, setLeaves] = useState([])
   const [newProducts, setNewProducts] = useState([])
   const [ownerDocs, setOwnerDocs] = useState([]) // 產品線負責人：設計師用來找「我負責的新品」
+  const [rotations, setRotations] = useState([]) // 設計輪值：設計師的「接下來」要列出我本月、下月的輪值
 
   useEffect(() => {
     // 他部門申請人讀不到人員與專案(規則直接擋下，團隊內部資料不開放)，也用不到，不訂閱
@@ -89,6 +91,13 @@ export default function DashboardPage() {
       unsubOwners = onSnapshot(collection(db, 'productLineOwners'), snap => setOwnerDocs(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     }
     return () => { unsub(); unsubOwners() }
+  }, [role])
+
+  // 設計輪值(每月 Transcend Info / IG / 工控 DM 由誰負責)：只有設計師的首頁需要
+  useEffect(() => {
+    if (role !== 'designer') return
+    const unsub = onSnapshot(collection(db, 'designRotations'), snap => setRotations(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+    return unsub
   }, [role])
 
   // people.email 存的是公司信箱，登入用的是 Gmail（users 的 doc id）；
@@ -185,7 +194,8 @@ export default function DashboardPage() {
   const myNewProducts = role === 'designer'
     ? sortByLaunch(newProducts.filter(p => !isLive(p) && ownersForProduct(p, ownerDocs).owners.some(o => isOwnerMe(o, { email, names: myNames }))))
     : []
-  const upNext = isTeamMember ? buildUpNext({ today, assignedRequests, ongoingShows, upcomingShows, myProjects, newProducts: myNewProducts }) : []
+  const myRotation = role === 'designer' ? memberRotation({ name: me?.name || user?.displayName }, rotations, { email, todayMonth: today.slice(0, 7), months: 2 }) : []
+  const upNext = isTeamMember ? buildUpNext({ today, assignedRequests, ongoingShows, upcomingShows, myProjects, newProducts: myNewProducts, rotation: myRotation }) : []
   const meId = me?.id || ''
   const myBadges = meId ? deriveBadges({ projects, personId: meId, today }) : []
   // 這台裝置上看過哪些章：只有「之後新增」的才算新章；第一次只建立基準，不會把過去的章當成新的。
@@ -482,7 +492,7 @@ export default function DashboardPage() {
                     className="w-full flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-gray-50 transition-colors text-left">
                     <span className={`w-2 h-2 rounded-full flex-shrink-0 ${meta.dot}`} />
                     <p className="flex-1 min-w-0 text-sm font-medium text-gray-800 truncate">
-                      {urgentInfo(r).urgent && <span className="text-red-500 mr-1">🔥</span>}{r.projectName || r.title}
+                      {r.important && <span className="text-amber-400 mr-1" title="主管標為重要">★</span>}{urgentInfo(r).urgent && <span className="text-red-500 mr-1">🔥</span>}{r.projectName || r.title}
                     </p>
                     <span className="text-xs text-gray-500 whitespace-nowrap">交期 {r.dueDate || '未指定'}</span>
                     <span className={`text-xs px-2 py-0.5 rounded-full flex-shrink-0 ${meta.color}`}>{meta.label}</span>

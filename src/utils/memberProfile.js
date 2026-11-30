@@ -4,6 +4,9 @@ import { addDays } from './tradeshowCountdown'
 import { isOwnerMe, ownersForProduct, subLabelOf } from './productLineOwners'
 import { resolveRegionPlanners, REGIONS } from './regionPlanners'
 import { isLive, sortByLaunch, categoryMeta } from './newProducts'
+import { TRACKS, ownersOf, shiftMonth, monthLabel, currentMonthKey } from './designRotation'
+import { ACTIVE_STATUSES } from './requestConstants'
+import { overdueDays } from './requestActions'
 
 const md = (d) => {
   const m = String(d || '').match(/^\d{4}-(\d{2})-(\d{2})$/)
@@ -46,6 +49,39 @@ export function ownedCategories(person, ownerDocs, { email } = {}) {
 export function memberNewProducts(person, products, ownerDocs, { email } = {}) {
   return sortByLaunch((products || []).filter(p => !isLive(p)
     && ownersForProduct(p, ownerDocs).owners.some(o => isOwnerMe(o, { email, names: [person?.name] }))))
+}
+
+// 這位設計師從本月起 months 個月內的輪值(Transcend Info / IG / 工控 DM，每月三條線)。
+// docs 是 designRotations 文件(id = 'yyyy-mm')。沒有輪值的月份不列。
+// → [{ month, label, current, tracks: ['Transcend Info', ...] }]
+export function memberRotation(person, docs, { email, todayMonth = currentMonthKey(), months = 3 } = {}) {
+  const byId = new Map((docs || []).map(d => [d.id, d]))
+  const out = []
+  for (let i = 0; i < months; i++) {
+    const key = shiftMonth(todayMonth, i)
+    const tracks = TRACKS
+      .filter(t => ownersOf(byId.get(key), t.key).some(o => isOwnerMe(o, { email, names: [person?.name] })))
+      .map(t => t.label)
+    if (tracks.length > 0) out.push({ month: key, label: monthLabel(key), current: i === 0, tracks })
+  }
+  return out
+}
+
+// 主管在需求總表標了星號(important)、指派給這位設計師、還沒結案的客製化設計需求。
+// 對到人的方式：指派的登入信箱，或指派時存的顯示名稱(信箱改過也對得到)。交期近的在前，沒交期的排最後。
+// → [{ id, name, region, dueDate, status, late }]，late 是逾期天數(跟需求總表同一套定義)
+export function memberStarredRequests(person, requests, { email, today } = {}) {
+  const low = (s) => String(s || '').trim().toLowerCase()
+  const myName = low(person?.name)
+  return (requests || [])
+    .filter(r => r?.important && ACTIVE_STATUSES.includes(r.status)
+      && ((email && (r.assignedDesigners || []).some(e => low(e) === low(email)))
+        || (myName && (r.assignedDesignersNames || []).some(n => low(n) === myName))))
+    .map(r => ({
+      id: r.id, name: r.projectName || r.title || '(未命名)', region: r.region || '', dueDate: r.dueDate || '', status: r.status,
+      late: today ? overdueDays(r, today) : 0,
+    }))
+    .sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || a.name.localeCompare(b.name))
 }
 
 // Planner 負責哪些地區(依「負責人與設計師管理」每年的設定，今年與明年取聯集)。非 Planner 回傳空陣列
