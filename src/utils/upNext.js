@@ -24,7 +24,7 @@ export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], u
     if (!OVERDUE_WATCH_STATUSES.includes(r.status) || !r.dueDate) continue // 設計確認中是在等對方，不算我的待辦
     const late = overdueDays(r, today)
     rows.push({
-      key: `req-${r.id}`, tag: '發稿', title: `${r.important ? '★ ' : ''}${r.projectName || r.title || '(未命名)'}`, sort: r.dueDate,
+      key: `req-${r.id}`, tag: '發稿', title: r.projectName || r.title || '(未命名)' /* 星號(重要)只有主管看得到，這裡不顯示 */, sort: r.dueDate,
       when: late > 0 ? `逾期 ${late} 天` : dayLabel(r.dueDate, today),
       tone: late > 0 ? 'overdue' : daysBetween(today, r.dueDate) <= 3 ? 'soon' : 'normal', link: LINK.request,
     })
