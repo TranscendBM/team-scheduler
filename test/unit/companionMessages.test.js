@@ -51,23 +51,52 @@ describe('buildCompanionMessages', () => {
     const now = buildCompanionMessages({ role: 'planner', today, upcomingShows: [{ name: 'A', startDate: today }] })
     expect(now[0].text).toContain('今天開展')
   })
-  it('設計師：逾期、3 天內到期、沒事各有訊息', () => {
+  it('設計師：逾期、3 天內到期、沒事各有訊息(逾期定義跟總表一致：已發稿與設計中、交期隔天才算)', () => {
     const m = buildCompanionMessages({
       role: 'designer', today,
-      assignedRequests: [{ dueDate: '2026-11-20' }, { dueDate: '2026-11-29' }, { dueDate: '2026-12-30' }],
+      assignedRequests: [
+        { status: 'in_progress', dueDate: '2026-11-20' },
+        { status: 'assigned', dueDate: '2026-11-29' },
+        { status: 'in_progress', dueDate: '2026-12-30' },
+      ],
     })
-    expect(m[0].text).toContain('1 件需求已經超過期限')
+    expect(m[0].text).toContain('1 件需求已經超過交期')
     expect(m[1].text).toContain('1 件需求 3 天內到期')
     expect(buildCompanionMessages({ role: 'designer', today })[0].tone).toBe('good')
-    const calm = buildCompanionMessages({ role: 'designer', today, assignedRequests: [{ dueDate: '2026-12-30' }] })
-    expect(calm[0].text).toContain('時程都還充裕')
+    const calm = buildCompanionMessages({ role: 'designer', today, assignedRequests: [{ status: 'in_progress', dueDate: '2026-12-30' }] })
+    expect(calm[0].text).toContain('目前沒有快到期的')
   })
-  it('需求人：等確認、已結案、待審核', () => {
+  it('設計師：交期就是今天不算逾期，但算 3 天內到期；沒填交期不算逾期也不算快到期', () => {
+    const m = buildCompanionMessages({ role: 'designer', today, assignedRequests: [{ status: 'in_progress', dueDate: today }, { status: 'in_progress' }] })
+    const t = m.map(x => x.text).join('|')
+    expect(t).not.toContain('超過交期')
+    expect(t).toContain('1 件需求 3 天內到期')
+  })
+  it('設計師：已送出設計稿(設計確認中)等 planner，不算逾期，也不會說「沒有進行中」', () => {
+    const m = buildCompanionMessages({ role: 'designer', today, assignedRequests: [{ status: 'reviewing', dueDate: '2026-11-01' }] })
+    const t = m.map(x => x.text).join('|')
+    expect(t).not.toContain('超過交期')
+    expect(t).not.toContain('可以喘口氣')
+    expect(t).toContain('1 件已送出設計稿，等 planner 確認')
+  })
+  it('設計師：剛指派、還沒開始的案子(已發稿)也算手上有案子', () => {
+    const m = buildCompanionMessages({ role: 'designer', today, assignedRequests: [{ status: 'assigned', dueDate: '2026-12-30' }] })
+    expect(m[0].text).toContain('手上有 1 件需求進行中')
+  })
+  it('需求人：等確認、最近 7 天結案、待審核', () => {
+    const recent = { seconds: Date.parse('2026-11-25T03:00:00Z') / 1000 }
+    const old = { seconds: Date.parse('2026-10-01T03:00:00Z') / 1000 }
     const m = buildCompanionMessages({
       role: 'planner', today,
-      myRequests: [{ status: 'reviewing' }, { status: 'completed' }, { status: 'completed' }, { status: 'pending' }],
+      myRequests: [{ status: 'reviewing' }, { status: 'completed', completedAt: recent }, { status: 'completed', completedAt: recent },
+        { status: 'completed', completedAt: old }, { status: 'completed' }, { status: 'pending' }],
     })
-    expect(m.map(x => x.text).join('|')).toMatch(/1 件需求的設計稿等你確認.*2 件需求已經結案.*1 件需求正在等主管審核/)
+    expect(m.map(x => x.text).join('|')).toMatch(/1 件需求的設計稿等你確認.*最近 7 天有 2 件需求已經結案.*1 件需求正在等主管審核/)
+  })
+  it('需求人：很久以前結案的不算「最近」', () => {
+    const old = { seconds: Date.parse('2026-10-01T03:00:00Z') / 1000 }
+    const m = buildCompanionMessages({ role: 'planner', today, myRequests: [{ status: 'completed', completedAt: old }] })
+    expect(m.map(x => x.text).join('|')).not.toContain('結案')
   })
   it('主管：全公司重點，數量為 0 的不顯示', () => {
     const m = buildCompanionMessages({ role: 'manager', today, manager: { newProductAttention: 2, showsSoon: 0, onLeaveSoon: 3 } })

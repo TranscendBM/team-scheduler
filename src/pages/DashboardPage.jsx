@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { collection, onSnapshot, query, where, doc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
-import { statusMeta } from '../utils/requestConstants'
+import { statusMeta, ACTIVE_STATUSES } from '../utils/requestConstants'
 import { urgentInfo } from '../utils/requestUrgency'
 import { TYPE_COLORS, TYPE_LABELS } from '../utils/milestoneUtils'
 import { addDays, showCountdown, tbdLabel } from '../utils/tradeshowCountdown'
@@ -16,7 +16,7 @@ const PROJECT_TYPES = ['event', 'award', 'design', 'seasonal_kv']
 const PROJECT_LINK = { event: '/projects/event', award: '/projects/award', design: '/projects/design', seasonal_kv: '/projects/design' }
 const LEAVE_COLORS = { '特休': '#8b5cf6', '病假': '#f59e0b', '事假': '#6b7280', '出差': '#0ea5e9', '其他': '#d1d5db' }
 
-function todayStr() { return new Date().toISOString().slice(0, 10) }
+function todayStr() { return localTodayStr() } // 本機(台北)日期，不是 UTC
 function addDaysStr(days) { return addDays(todayStr(), days) }
 
 // 主管儀表板：活動／報獎／設計三個獨立區塊共用的卡片渲染（純函式，非元件，避免每次 render 都重新定義元件）
@@ -89,11 +89,12 @@ export default function DashboardPage() {
       unsub = onSnapshot(query(collection(db, 'requests'), where('submittedBy', '==', email)), snap => {
         const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
         rows.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
-        setMyRequests(rows.slice(0, 6))
+        setMyRequests(rows) // 全部都留著(訊息統計要用)，畫面只列最近 6 件
       })
     } else if (role === 'designer') {
       unsub = onSnapshot(query(collection(db, 'requests'), where('assignedDesigners', 'array-contains', email)), snap => {
-        const rows = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => ['in_progress', 'reviewing'].includes(r.status))
+        // 跟總表的「進行中」同一套：已發稿(還沒開始)、設計中、設計確認中，不然剛指派的案子會顯示成「沒有進行中」
+        const rows = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => ACTIVE_STATUSES.includes(r.status))
         rows.sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || ''))
         setAssignedRequests(rows)
       })
@@ -395,7 +396,7 @@ export default function DashboardPage() {
             <p className="text-sm text-gray-500 py-4 text-center">你還沒有送出任何需求</p>
           ) : (
             <div className="space-y-2">
-              {myRequests.map(r => {
+              {myRequests.slice(0, 6).map(r => {
                 const meta = statusMeta(r.status)
                 return (
                   <button key={r.id} onClick={() => setDetail(r)}
@@ -415,11 +416,11 @@ export default function DashboardPage() {
       {role === 'designer' && (
         <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
           <div className="flex items-center justify-between mb-3">
-            <p className="text-sm font-semibold text-gray-700">🎨 我負責的發稿（設計中／確認中）</p>
+            <p className="text-sm font-semibold text-gray-700">🎨 我負責的發稿（待開始／設計中／確認中）</p>
             <Link to="/requests" className="text-xs text-blue-500 hover:underline">查看總表 →</Link>
           </div>
           {assignedRequests.length === 0 ? (
-            <p className="text-sm text-gray-500 py-4 text-center">目前沒有設計中或確認中的發稿</p>
+            <p className="text-sm text-gray-500 py-4 text-center">目前沒有進行中的發稿</p>
           ) : (
             <div className="space-y-2">
               {assignedRequests.map(r => {
