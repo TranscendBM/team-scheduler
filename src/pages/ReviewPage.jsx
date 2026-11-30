@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
-import { statusMeta, ACTIVE_STATUSES } from '../utils/requestConstants'
+import { statusMeta } from '../utils/requestConstants'
+import { loadItems, loadScore, loadLevel, waitingCount, STAR_WEIGHT } from '../utils/designerLoad'
 import { findSimilarPastRequest } from '../utils/requestActions'
 import { urgentInfo } from '../utils/requestUrgency'
 import Attachments from '../components/Attachments'
@@ -208,15 +209,6 @@ export default function ReviewPage() {
   const delegationExists = !!(reviewDelegation && reviewDelegation.expiresAt && reviewDelegation.expiresAt.toDate() > new Date())
   const delegationStarted = !reviewDelegation?.startsAt || reviewDelegation.startsAt.toDate() <= new Date()
   const reviewerOptions = [...designers, ...planners]
-
-  // 右側「設計師工作量」面板的分級：門檻跟顏色只是給審核者快速判斷輕重的視覺輔助，
-  // 不是正式的產能上限設定，所以寫死在這裡就好，不需要另外做成可設定項目
-  function workloadLevel(n) {
-    if (n === 0) return { label: '目前沒有進行中案件', color: 'bg-gray-300' }
-    if (n <= 2) return { label: '輕鬆', color: 'bg-emerald-500' }
-    if (n <= 5) return { label: '適中', color: 'bg-amber-500' }
-    return { label: '吃緊', color: 'bg-red-500' }
-  }
 
   return (
     <div className="p-8 max-w-7xl mx-auto">
@@ -460,21 +452,22 @@ export default function ReviewPage() {
           不用切去別頁查。lg 以上跟左側清單並排、sticky 在畫面上；再窄的螢幕退回堆疊在下方 */}
       <div className="w-full lg:w-80 shrink-0 lg:sticky lg:top-6">
         <div className="bg-white rounded-xl border border-gray-200 p-4">
-          <p className="text-sm font-semibold text-gray-700 mb-3">👥 設計師工作量</p>
+          <p className="text-sm font-semibold text-gray-700">👥 設計師工作量</p>
+          {/* 算法(見 utils/designerLoad.js)：只計已發稿、設計中；設計確認中是在等對方確認，不計入；★ 重要案件加乘 */}
+          <p className="text-xs text-gray-500 mt-0.5 mb-3">不含設計確認中；★ 重要案件以 {STAR_WEIGHT} 件計</p>
           {designers.length === 0 ? (
             <p className="text-xs text-gray-500">尚無設計師，請先到人員管理新增</p>
           ) : (
             <div className="space-y-4">
               {designers.map(dz => {
-                // 有標記重要(★，見需求總表的 toggleImportant)的案件排前面，避免超過 4 筆被截斷時剛好漏掉
-                const items = requests
-                  .filter(r => ACTIVE_STATUSES.includes(r.status) && (r.assignedDesigners || []).includes(dz.email))
-                  .sort((a, b) => (b.important ? 1 : 0) - (a.important ? 1 : 0))
-                const n = items.length
-                const level = workloadLevel(n)
-                const maxCount = Math.max(1, ...designers.map(d2 =>
-                  requests.filter(r => ACTIVE_STATUSES.includes(r.status) && (r.assignedDesigners || []).includes(d2.email)).length
-                ))
+                // 算 loading 的案件(已發稿、設計中)，有標記重要(★，見需求總表的 toggleImportant)的排前面，
+                // 避免超過 4 筆被截斷時剛好漏掉；n 是加乘後的分數(★ 案件算 STAR_WEIGHT 件)
+                const items = loadItems(requests, dz.email)
+                const n = loadScore(items)
+                const stars = items.filter(r => r.important).length
+                const waiting = waitingCount(requests, dz.email)
+                const level = loadLevel(n)
+                const maxCount = Math.max(1, ...designers.map(d2 => loadScore(loadItems(requests, d2.email))))
                 return (
                   <div key={dz.email}>
                     <div className="flex items-center justify-between gap-2 mb-1">
@@ -487,7 +480,10 @@ export default function ReviewPage() {
                       <div className={`h-full rounded-full transition-all ${level.color}`}
                         style={{ width: `${n > 0 ? Math.max((n / maxCount) * 100, 8) : 0}%` }} />
                     </div>
-                    <p className="text-xs text-gray-500 mb-1">{level.label}</p>
+                    <p className="text-xs text-gray-500 mb-1">
+                      {level.label}
+                      {items.length > 0 && `・${items.length} 件${stars > 0 ? `，其中 ★${stars} 件加乘` : ''}`}
+                    </p>
                     {n > 0 && (
                       <ul className="space-y-0.5">
                         {items.slice(0, 4).map(r => (
@@ -499,6 +495,7 @@ export default function ReviewPage() {
                         {items.length > 4 && <li className="text-xs text-gray-400">+{items.length - 4} 筆</li>}
                       </ul>
                     )}
+                    {waiting > 0 && <p className="text-[11px] text-gray-400 mt-1">另有 {waiting} 件設計確認中(不計入)</p>}
                   </div>
                 )
               })}
