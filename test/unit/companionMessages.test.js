@@ -122,3 +122,24 @@ describe('日期待定的秀展', () => {
     expect(t.some(x => x.includes('ROBOT WORLD') && x.includes('天開展'))).toBe(false)
   })
 })
+
+describe('他部門申請人(requester)的訊息', () => {
+  it('跟 Planner 一樣看自己送出的需求，但不會被要求「確認設計稿」(申請人沒有結案權限)', () => {
+    const m = buildCompanionMessages({
+      role: 'requester', today, myRequests: [{ status: 'reviewing' }, { status: 'pending' }],
+    })
+    const t = m.map(x => x.text).join('|')
+    expect(t).toContain('1 件需求的設計稿已送出，正在確認中')
+    expect(t).not.toContain('等你確認')
+    expect(t).toContain('1 件需求正在等主管審核')
+  })
+  it('Planner 仍然是「設計稿等你確認」', () => {
+    const m = buildCompanionMessages({ role: 'planner', today, myRequests: [{ status: 'reviewing' }] })
+    expect(m.map(x => x.text).join('|')).toContain('1 件需求的設計稿等你確認')
+  })
+  it('沒有任何需求時只有問候，不會出現設計師或主管的訊息', () => {
+    const m = buildCompanionMessages({ role: 'requester', name: 'Evon', today, hour: 9 })
+    expect(m).toHaveLength(1)
+    expect(m[0].text).toContain('Evon')
+  })
+})

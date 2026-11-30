@@ -1,5 +1,7 @@
 // 可設定權限的頁面清單（集中管理）。
 // manager 永遠全部可見；矩陣只調 designer / planner。
+// requester(他部門申請人，不是組員，只發稿)：不在矩陣內，只有下面三頁(我的儀表板、提交需求、我的需求)
+// 在 defaults 裡明確寫 requester: true，其餘頁面沒寫就是不可見(canAccess 對沒列出的角色回傳 false)。
 // defaults：settings/permissions 尚未設定時的預設可見角色。
 // fixed: 'manager' — 此頁固定僅 manager 可用，不可透過權限矩陣調整。
 //   原因：這類頁面的 Firestore 查詢（如未過濾條件的 collection(db,'requests') 全表讀取）
@@ -17,7 +19,7 @@ export const GROUPS = [
 
 export const PAGES = [
   // ── 總覽：個人儀表板（登入時的重點資訊）+ 甘特圖（planner/設計師工作排程）──
-  { key: 'my-dashboard', path: '/dashboard-me', label: '我的儀表板', icon: '🏠', group: 'overview', defaults: { designer: true, planner: true } },
+  { key: 'my-dashboard', path: '/dashboard-me', label: '我的儀表板', icon: '🏠', group: 'overview', defaults: { designer: true, planner: true, requester: true } },
   // manager 專用：判斷團隊人力狀況，且非 manager 角色讀 requests 全表本來就會被 Firestore 規則整體拒絕（見檔頭說明）
   { key: 'gantt', path: '/gantt', label: '甘特圖', icon: '📊', group: 'overview', fixed: 'manager' },
 
@@ -27,8 +29,8 @@ export const PAGES = [
   { key: 'tradeshow-assignments', path: '/tradeshow-assignments', label: '負責人與設計師管理', icon: '👥', group: 'tradeshow', fixed: 'manager' },
   { key: 'tradeshow-gantt',       path: '/tradeshow-gantt',       label: '秀展甘特圖',     icon: '📊', group: 'tradeshow', defaults: { designer: true,  planner: false } },
 
-  { key: 'request/new', path: '/request/new', label: '提交需求', icon: '📝', group: 'requests', defaults: { designer: false, planner: true } },
-  { key: 'my-requests', path: '/my-requests', label: '我的需求', icon: '📄', group: 'requests', defaults: { designer: false, planner: true } },
+  { key: 'request/new', path: '/request/new', label: '提交需求', icon: '📝', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
+  { key: 'my-requests', path: '/my-requests', label: '我的需求', icon: '📄', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
   { key: 'requests',    path: '/requests',    label: '需求總表', icon: '🗂️', group: 'requests', defaults: { designer: true, planner: true } },
   { key: 'review',      path: '/review',      label: '需求審核', icon: '⚖️', group: 'requests', fixed: 'manager' },
   { key: 'dashboard',   path: '/dashboard',   label: '設計師儀表板', icon: '📈', group: 'requests', fixed: 'manager' },

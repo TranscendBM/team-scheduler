@@ -25,6 +25,13 @@ service cloud.firestore {
     function myRegions() { return udoc().data.get('regions', []); }
     function isManager() { return whitelisted() && role() == 'manager'; }
 
+    // 他部門申請人(role == 'requester')：只能發稿、看自己送的需求，不是團隊成員。
+    // 秀展(含預算)、人員、休假、新品進度…這些團隊內部資料一律讀不到，所以讀取規則用 isTeam() 而不是 whitelisted()。
+    // (requests 的規則本來就依提交人/指派/地區逐筆判斷，申請人沒有 regions，只會讀到自己送出的。)
+    // 用 get(..., '') 取角色：帳號文件萬一沒有 role 欄位，也只是「不是申請人」，不會因為欄位不存在而整條規則出錯、把原本讀得到的人擋掉
+    function isRequester() { return udoc().data.get('role', '') == 'requester'; }
+    function isTeam() { return whitelisted() && !isRequester(); }
+
     // 臨時審核代理人：manager 休假時可在 settings/reviewDelegation 指派同仁暫代需求審核，
     // 起訖日期可以是一個區間(見 src/pages/ReviewPage.jsx 的指派/取消 UI，只有 manager 能寫這份
     // 文件，見下方 settings 規則)。到期時間一到，request.time 比對就自然失效，不需要另外收回；
@@ -288,40 +295,41 @@ service cloud.firestore {
     // 既有 team-scheduler 資料：讀取開放白名單，寫入收斂為僅 manager
     // （前端本來就以 isManager 隱藏這些頁面的新增/編輯/刪除按鈕，這裡讓後端規則與前端一致，
     //   不再讓「隱藏按鈕」變成唯一防線）
-    match /projects/{id}     { allow read: if whitelisted(); allow write: if isManager(); }
-    match /people/{id}       { allow read: if whitelisted(); allow write: if isManager(); }
-    match /leaves/{id}       { allow read: if whitelisted(); allow write: if isManager(); }
-    match /outings/{id}      { allow read: if whitelisted(); allow write: if isManager(); }
+    match /projects/{id}     { allow read: if isTeam(); allow write: if isManager(); }
+    match /people/{id}       { allow read: if isTeam(); allow write: if isManager(); }
+    match /leaves/{id}       { allow read: if isTeam(); allow write: if isManager(); }
+    match /outings/{id}      { allow read: if isTeam(); allow write: if isManager(); }
 
     // 新品上官網進度追蹤：planner 負責更新進度，所以 manager 與 planner 都能新增/修改；
     // 刪除仍只有 manager(已上線的產品用「已上線」狀態保留紀錄，不需要刪)
     match /newProducts/{id} {
-      allow read: if whitelisted();
+      allow read: if isTeam();
       allow create, update: if isManager() || (whitelisted() && role() == 'planner');
       allow delete: if isManager();
     }
 
     // 產品線負責設計師：白名單都能看(planner 要知道設計需求該找誰)，只有 manager 能新增/修改/刪除。
     // 變更歷史是「只增不改」的紀錄：只能新增，不能改、不能刪，而且 by 必須是寫入者本人(不能代別人留紀錄)。
-    match /productLineOwners/{id} { allow read: if whitelisted(); allow write: if isManager(); }
+    match /productLineOwners/{id} { allow read: if isTeam(); allow write: if isManager(); }
     match /productLineOwnerHistory/{id} {
-      allow read: if whitelisted();
+      allow read: if isTeam();
       allow create: if isManager() && request.resource.data.by == email();
       allow update, delete: if false;
     }
 
     // 每月輪值設計師(Transcend Info / IG / 工控 DM)：一個月一份文件，白名單可讀、僅 manager 可寫
-    match /designRotations/{id} { allow read: if whitelisted(); allow write: if isManager(); }
+    match /designRotations/{id} { allow read: if isTeam(); allow write: if isManager(); }
 
     // settings/permissions 只有 manager 能寫；其餘 settings（里程碑規則、設計類別）也收斂為 manager 可寫
+    // 申請人只能讀登入時一定會讀的兩份(權限矩陣、臨時審核代理人)，其餘設定(秀展目標、地區 Planner、匯率…)不開放
     match /settings/{id} {
-      allow read: if whitelisted();
+      allow read: if whitelisted() && (!isRequester() || id in ['permissions', 'reviewDelegation']);
       allow write: if isManager();
     }
 
-    match /hblPayments/{id}  { allow read: if whitelisted(); allow write: if isManager(); }
-    match /hblSchedule/{id}  { allow read: if whitelisted(); allow write: if isManager(); }
-    match /hblAdStatus/{id}  { allow read: if whitelisted(); allow write: if isManager(); }
+    match /hblPayments/{id}  { allow read: if isTeam(); allow write: if isManager(); }
+    match /hblSchedule/{id}  { allow read: if isTeam(); allow write: if isManager(); }
+    match /hblAdStatus/{id}  { allow read: if isTeam(); allow write: if isManager(); }
 
     // Gmail 改名操作的 durable 紀錄(見 functions/index.js renameUserLogin)：
     // 只有 Cloud Function 用 Admin SDK 寫(Admin SDK 本來就不受這份規則限制)，

@@ -19,6 +19,7 @@ const renameUserLoginFn = httpsCallable(functions, 'renameUserLogin')
 // 比對兩邊資料用的是「公司信箱」：people.email 對應 users.notifyEmail（兩者本來就是同一組公司信箱），
 // 不是 users 的 doc id（那是 Gmail 登入帳號，跟公司信箱是兩個不同的值，之前誤用 Gmail 去比對過一次）。
 const emptyForm = { name: '', role: 'designer', email: '', avatarUrl: '', grantLogin: false, newLoginEmail: '', active: true, regions: [] }
+const ACCOUNT_LABELS = { manager: '主管', requester: '申請人' }
 const emptyManagerForm = { email: '', displayName: '', notifyEmail: '', avatarUrl: '', active: true }
 
 export default function PeoplePage() {
@@ -38,6 +39,7 @@ export default function PeoplePage() {
   const [deleteConfirm, setDeleteConfirm] = useState(null)
 
   const [showManagerModal, setShowManagerModal] = useState(false)
+  const [accountRole, setAccountRole] = useState('manager') // 帳號視窗目前在編輯哪種帳號：'manager' | 'requester'
   const [editManagerEmail, setEditManagerEmail] = useState(null)
   const [managerForm, setManagerForm] = useState(emptyManagerForm)
   const [managerSaving, setManagerSaving] = useState(false)
@@ -181,8 +183,10 @@ export default function PeoplePage() {
     setDeleteConfirm(null)
   }
 
-  // ── 主管帳號（僅存在於 users，無 people 名冊資料，不參與專案指派）──
-  function openManagerCreate() {
+  // ── 主管帳號、他部門申請人帳號（僅存在於 users，無 people 名冊資料，不參與專案指派）──
+  // 申請人(role: 'requester')：別的部門的同仁，不是組員，只能提交需求、看自己送的需求；看不到秀展、人員、休假等團隊資料
+  function openManagerCreate(role = 'manager') {
+    setAccountRole(role)
     setEditManagerEmail(null)
     setManagerForm(emptyManagerForm)
     setManagerError('')
@@ -190,6 +194,7 @@ export default function PeoplePage() {
     setShowManagerModal(true)
   }
   function openManagerEdit(u) {
+    setAccountRole(u.role === 'requester' ? 'requester' : 'manager')
     setEditManagerEmail(u.email)
     setManagerForm({ email: u.email, displayName: u.displayName || '', notifyEmail: u.notifyEmail || '', avatarUrl: u.avatarUrl || '', active: u.active !== false })
     setManagerError('')
@@ -201,13 +206,14 @@ export default function PeoplePage() {
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setManagerError('請輸入有效的 email'); return }
     const mgrAvatar = normalizeAvatarUrl(managerForm.avatarUrl)
     if (!mgrAvatar.ok) { setManagerError(mgrAvatar.error); return }
-    // 此 email 在 users 已有帳號：若已是主管就維持擋下；若是其他角色（畫面上的主管區看不到），
-    // 顯示現有角色並讓主管確認後「改為主管」，不再只丟一句看不到對象的「已存在」。
+    // 此 email 在 users 已有帳號：若已是同一種帳號就維持擋下；若是其他角色（畫面上看不到），
+    // 顯示現有角色並讓主管確認後「改為」這個角色，不再只丟一句看不到對象的「已存在」。
+    const accountLabel = ACCOUNT_LABELS[accountRole]
     const existing = !editManagerEmail && users.find(u => u.email === email)
     if (existing && !promoteConfirmed) {
-      if (existing.role === 'manager') { setManagerError('此 email 已是主管帳號，請在上方「主管帳號」清單中編輯'); return }
-      const roleLabel = { designer: '設計師', planner: 'Planner' }[existing.role] || (existing.role ? `角色「${existing.role}」` : '未設定角色')
-      setManagerError(`此 email 已存在，目前是「${roleLabel}」帳號${existing.displayName ? `（${existing.displayName}）` : ''}${existing.active === false ? '，已停用' : ''}。若要改為主管，請再按一次「確認改為主管」。`)
+      if (existing.role === accountRole) { setManagerError(`此 email 已是${accountLabel}帳號，請在清單中編輯`); return }
+      const roleLabel = { designer: '設計師', planner: 'Planner', manager: '主管', requester: '申請人' }[existing.role] || (existing.role ? `角色「${existing.role}」` : '未設定角色')
+      setManagerError(`此 email 已存在，目前是「${roleLabel}」帳號${existing.displayName ? `（${existing.displayName}）` : ''}${existing.active === false ? '，已停用' : ''}。若要改為${accountLabel}，請再按一次「確認改為${accountLabel}」。`)
       setPromoteConfirmed(true)
       return
     }
@@ -217,7 +223,7 @@ export default function PeoplePage() {
         email, displayName: managerForm.displayName.trim() || existing?.displayName || '',
         notifyEmail: managerForm.notifyEmail.trim().toLowerCase() || existing?.notifyEmail || '',
         avatarUrl: mgrAvatar.url, // 主管沒有 people 資料時，3D 頭像連結存在自己的 users 文件
-        role: 'manager', active: managerForm.active, regions: [],
+        role: accountRole, active: managerForm.active, regions: [],
       })
       setShowManagerModal(false)
     } catch (e) {
@@ -234,6 +240,69 @@ export default function PeoplePage() {
   const designers = people.filter(p => p.role === 'designer').sort((a, b) => a.name.localeCompare(b.name, 'zh-TW'))
   const planners = people.filter(p => p.role === 'planner').sort((a, b) => a.name.localeCompare(b.name, 'zh-TW'))
   const managerUsers = users.filter(u => u.role === 'manager').sort((a, b) => a.email.localeCompare(b.email))
+  const requesterUsers = users.filter(u => u.role === 'requester').sort((a, b) => a.email.localeCompare(b.email))
+
+  // 帳號清單(主管、申請人共用同一份表格)
+  const renderAccountSection = ({ title, titleCls, dotCls, list, emptyText, hint }) => (
+    <div>
+      <h3 className={`text-sm font-semibold mb-3 flex items-center gap-2 ${titleCls}`}>
+        <div className={`w-2.5 h-2.5 rounded-full ${dotCls}`} />
+        {title} ({list.length})
+      </h3>
+      {hint && <p className="text-xs text-gray-500 -mt-2 mb-3 pl-4">{hint}</p>}
+      {list.length === 0 ? (
+        <p className="text-sm text-gray-500 pl-4">{emptyText}</p>
+      ) : (
+        <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 text-gray-500 text-xs">
+              <tr>
+                <th className="text-left px-4 py-2.5 font-medium">登入 Email (Gmail)</th>
+                <th className="text-left px-4 py-2.5 font-medium">名稱</th>
+                <th className="text-left px-4 py-2.5 font-medium">通知信箱</th>
+                <th className="text-left px-4 py-2.5 font-medium">3D 頭像</th>
+                <th className="text-left px-4 py-2.5 font-medium">狀態</th>
+                <th className="px-4 py-2.5"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {list.map(u => (
+                <tr key={u.email} className="hover:bg-gray-50">
+                  <td className="px-4 py-2.5 text-gray-700">
+                    {u.email}{u.email === myEmail && <span className="ml-2 text-xs text-blue-400">(你)</span>}
+                  </td>
+                  <td className="px-4 py-2.5 text-gray-600">{u.displayName || '—'}</td>
+                  <td className="px-4 py-2.5 text-gray-600">{u.notifyEmail || <span className="text-amber-500">未設定</span>}</td>
+                  <td className="px-4 py-2.5">
+                    {managerModelUrl(u) ? (
+                      <button onClick={() => setManagerPreview({ name: u.displayName || u.email, src: managerModelUrl(u) })}
+                        className="text-xs px-2 py-0.5 rounded bg-indigo-50 text-indigo-600 hover:bg-indigo-100">3D 預覽</button>
+                    ) : <span className="text-xs text-gray-400">—</span>}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {u.active === false ? <span className="text-xs text-gray-500">已停用</span> : <span className="text-xs text-green-600">啟用中</span>}
+                  </td>
+                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                    <button onClick={() => openManagerEdit(u)} className="text-xs text-blue-500 hover:underline mr-3">編輯</button>
+                    {u.email === myEmail ? (
+                      <span className="text-xs text-gray-500">—</span>
+                    ) : deleteManagerConfirm === u.email ? (
+                      <>
+                        <button onClick={() => handleManagerDelete(u.email)} className="text-xs text-red-600 hover:underline mr-2">確認刪除</button>
+                        <button onClick={() => setDeleteManagerConfirm(null)} className="text-xs text-gray-500 hover:underline">取消</button>
+                      </>
+                    ) : (
+                      <button onClick={() => setDeleteManagerConfirm(u.email)} className="text-xs text-red-400 hover:underline">刪除</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
 
   return (
     <div className="flex flex-col h-full">
@@ -241,12 +310,16 @@ export default function PeoplePage() {
         <div>
           <h2 className="text-xl font-bold text-gray-800">人員管理</h2>
           <p className="text-sm text-gray-500">
-            {people.length} 位成員{isManager && managerUsers.length > 0 ? `、${managerUsers.length} 位主管帳號` : ''}
+            {people.length} 位成員{isManager && managerUsers.length > 0 ? `、${managerUsers.length} 位主管帳號` : ''}{isManager && requesterUsers.length > 0 ? `、${requesterUsers.length} 位他部門申請人` : ''}
           </p>
         </div>
         {isManager && (
           <div className="flex items-center gap-2">
-            <button onClick={openManagerCreate}
+            <button onClick={() => openManagerCreate('requester')}
+              className="text-sm px-4 py-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 font-medium">
+              + 新增申請人帳號
+            </button>
+            <button onClick={() => openManagerCreate('manager')}
               className="text-sm px-4 py-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 font-medium">
               + 新增主管帳號
             </button>
@@ -296,65 +369,16 @@ export default function PeoplePage() {
         </div>
 
         {/* 主管帳號（僅 manager 看得到；不屬於可指派名冊） */}
-        {isManager && (
-          <div>
-            <h3 className="text-sm font-semibold text-indigo-700 mb-3 flex items-center gap-2">
-              <div className="w-2.5 h-2.5 rounded-full bg-indigo-400" />
-              主管帳號 ({managerUsers.length})
-            </h3>
-            {managerUsers.length === 0 ? (
-              <p className="text-sm text-gray-500 pl-4">尚無主管帳號</p>
-            ) : (
-              <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
-                <table className="w-full text-sm">
-                  <thead className="bg-gray-50 text-gray-500 text-xs">
-                    <tr>
-                      <th className="text-left px-4 py-2.5 font-medium">登入 Email (Gmail)</th>
-                      <th className="text-left px-4 py-2.5 font-medium">名稱</th>
-                      <th className="text-left px-4 py-2.5 font-medium">通知信箱</th>
-                      <th className="text-left px-4 py-2.5 font-medium">3D 頭像</th>
-                      <th className="text-left px-4 py-2.5 font-medium">狀態</th>
-                      <th className="px-4 py-2.5"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {managerUsers.map(u => (
-                      <tr key={u.email} className="hover:bg-gray-50">
-                        <td className="px-4 py-2.5 text-gray-700">
-                          {u.email}{u.email === myEmail && <span className="ml-2 text-xs text-blue-400">(你)</span>}
-                        </td>
-                        <td className="px-4 py-2.5 text-gray-600">{u.displayName || '—'}</td>
-                        <td className="px-4 py-2.5 text-gray-600">{u.notifyEmail || <span className="text-amber-500">未設定</span>}</td>
-                        <td className="px-4 py-2.5">
-                          {managerModelUrl(u) ? (
-                            <button onClick={() => setManagerPreview({ name: u.displayName || u.email, src: managerModelUrl(u) })}
-                              className="text-xs px-2 py-0.5 rounded bg-indigo-50 text-indigo-600 hover:bg-indigo-100">3D 預覽</button>
-                          ) : <span className="text-xs text-gray-400">—</span>}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          {u.active === false ? <span className="text-xs text-gray-500">已停用</span> : <span className="text-xs text-green-600">啟用中</span>}
-                        </td>
-                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                          <button onClick={() => openManagerEdit(u)} className="text-xs text-blue-500 hover:underline mr-3">編輯</button>
-                          {u.email === myEmail ? (
-                            <span className="text-xs text-gray-500">—</span>
-                          ) : deleteManagerConfirm === u.email ? (
-                            <>
-                              <button onClick={() => handleManagerDelete(u.email)} className="text-xs text-red-600 hover:underline mr-2">確認刪除</button>
-                              <button onClick={() => setDeleteManagerConfirm(null)} className="text-xs text-gray-500 hover:underline">取消</button>
-                            </>
-                          ) : (
-                            <button onClick={() => setDeleteManagerConfirm(u.email)} className="text-xs text-red-400 hover:underline">刪除</button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
+        {isManager && renderAccountSection({
+          title: '主管帳號', titleCls: 'text-indigo-700', dotCls: 'bg-indigo-400', list: managerUsers, emptyText: '尚無主管帳號',
+        })}
+
+        {/* 他部門申請人（僅 manager 看得到）：別的部門的同仁，不是組員；只能提交需求、看自己送的需求 */}
+        {isManager && renderAccountSection({
+          title: '他部門申請人', titleCls: 'text-amber-700', dotCls: 'bg-amber-400', list: requesterUsers,
+          emptyText: '尚無申請人帳號',
+          hint: '不是組員：不出現在人員名冊、專案指派與團隊區塊；只能提交需求與查看自己送出的需求，看不到秀展、人員、休假等團隊資料',
+        })}
       </div>
 
       {managerPreview && <AvatarPreviewModal name={managerPreview.name} src={managerPreview.src} onClose={() => setManagerPreview(null)} />}
@@ -545,7 +569,7 @@ export default function PeoplePage() {
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={e => e.target === e.currentTarget && setShowManagerModal(false)}>
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md">
             <div className="px-6 py-4 border-b flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-gray-800">{editManagerEmail ? '編輯主管帳號' : '新增主管帳號'}</h3>
+              <h3 className="text-lg font-semibold text-gray-800">{editManagerEmail ? `編輯${ACCOUNT_LABELS[accountRole]}帳號` : `新增${ACCOUNT_LABELS[accountRole]}帳號`}</h3>
               <button onClick={() => setShowManagerModal(false)} className="text-gray-500 hover:text-gray-600 text-xl">×</button>
             </div>
             <div className="px-6 py-5 space-y-3">
@@ -571,7 +595,7 @@ export default function PeoplePage() {
                     }}
                     className="px-3 py-2 text-sm rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-40 flex-shrink-0">預覽</button>
                 </div>
-                <p className="text-xs text-gray-500 mt-1">登入後儀表板會顯示這個角色；沒有「人員管理」成員資料的主管，連結就存在這裡</p>
+                <p className="text-xs text-gray-500 mt-1">登入後儀表板會顯示這個角色；沒有「人員管理」成員資料的帳號，連結就存在這裡</p>
               </div>
               <label className="flex items-center gap-2 text-sm text-gray-600">
                 <input type="checkbox" checked={managerForm.active} onChange={e => setManagerForm(f => ({ ...f, active: e.target.checked }))} />
@@ -583,7 +607,7 @@ export default function PeoplePage() {
               <button onClick={() => setShowManagerModal(false)} className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button>
               <button onClick={handleManagerSave} disabled={managerSaving}
                 className="px-5 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 font-medium">
-                {managerSaving ? '儲存中…' : editManagerEmail ? '更新' : promoteConfirmed ? '確認改為主管' : '新增'}
+                {managerSaving ? '儲存中…' : editManagerEmail ? '更新' : promoteConfirmed ? `確認改為${ACCOUNT_LABELS[accountRole]}` : '新增'}
               </button>
             </div>
           </div>

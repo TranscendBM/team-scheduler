@@ -11,7 +11,7 @@ import { PAGES, GROUPS } from '../utils/pages'
 import transcendLogo from '../assets/transcend-logo.svg'
 import AssignmentAlertBanner from './AssignmentAlertBanner'
 
-const ROLE_LABELS = { manager: '主管', designer: '設計師', planner: 'Planner' }
+const ROLE_LABELS = { manager: '主管', designer: '設計師', planner: 'Planner', requester: '申請人' }
 
 // 側邊選單改用單色線稿 icon(lucide-react)取代原本的彩色 emoji——顏色一律用 currentColor
 // 跟著 NavLink 的文字顏色走(未選取灰色、選取藍色)，不額外指定 stroke 顏色。

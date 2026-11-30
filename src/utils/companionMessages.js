@@ -82,14 +82,19 @@ export function buildCompanionMessages({
     if (!assignedRequests.length) out.push({ tone: 'good', text: '目前沒有進行中的需求，可以喘口氣！' })
   }
 
-  // 需求人：我送出的需求
-  if (role === 'planner') {
+  // 需求人：我送出的需求(Planner 與他部門申請人)。Planner 負責區域的需求可以自己結案，所以「設計稿等你確認」只對 Planner 說；
+  // 申請人沒有結案權限(由設計師送出後打勾結案)，只告知進度
+  if (role === 'planner' || role === 'requester') {
     // 已結案只算最近 7 天(用結案時間)，不是「最近送出的幾件裡有幾件結案」
     const since = addDays(today, -6)
     const done = myRequests.filter(r => r.status === 'completed' && toLocalDateStr(r.completedAt) >= since).length
     const review = myRequests.filter(r => r.status === 'reviewing').length
     const pending = myRequests.filter(r => r.status === 'pending').length
-    if (review) out.push({ tone: 'warn', text: `有 ${review} 件需求的設計稿等你確認。` })
+    if (review) {
+      out.push(role === 'planner'
+        ? { tone: 'warn', text: `有 ${review} 件需求的設計稿等你確認。` }
+        : { tone: 'info', text: `有 ${review} 件需求的設計稿已送出，正在確認中。` })
+    }
     if (done) out.push({ tone: 'good', text: `最近 7 天有 ${done} 件需求已經結案，太棒了！` })
     if (pending) out.push({ tone: 'info', text: `${pending} 件需求正在等主管審核。` })
   }

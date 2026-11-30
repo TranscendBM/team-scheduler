@@ -56,10 +56,12 @@ export default function DashboardPage() {
   const [newProducts, setNewProducts] = useState([])
 
   useEffect(() => {
+    // 他部門申請人讀不到人員與專案(規則直接擋下，團隊內部資料不開放)，也用不到，不訂閱
+    if (role === 'requester') return
     const u1 = onSnapshot(collection(db, 'people'), snap => setPeople(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     const u2 = onSnapshot(collection(db, 'projects'), snap => setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     return () => { u1(); u2() }
-  }, [])
+  }, [role])
 
   // 休假預排只有主管的儀表板需要，其他角色不訂閱
   useEffect(() => {
@@ -86,7 +88,7 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!email) return
     let unsub = () => {}
-    if (role === 'planner') {
+    if (role === 'planner' || role === 'requester') {
       unsub = onSnapshot(query(collection(db, 'requests'), where('submittedBy', '==', email)), snap => {
         const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
         rows.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
@@ -181,14 +183,14 @@ export default function DashboardPage() {
         })}
       />
 
-      {role !== 'manager' && !me && (
+      {role !== 'manager' && role !== 'requester' && !me && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 mb-6 text-sm text-amber-700">
           「人員管理」尚未設定你的 email 對照，無法顯示你被指派的秀展／專案，請聯絡主管補上。
         </div>
       )}
 
-      {/* 秀展 */}
-      {role !== 'manager' && (
+      {/* 秀展(他部門申請人不顯示：看不到團隊的秀展與專案) */}
+      {role !== 'manager' && role !== 'requester' && (
       <>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
         <div className="bg-white rounded-xl border border-gray-200 p-5">
@@ -389,8 +391,8 @@ export default function DashboardPage() {
         </>
       )}
 
-      {/* Planner：我送出的發稿需求 */}
-      {role === 'planner' && (
+      {/* Planner / 他部門申請人：我送出的發稿需求 */}
+      {(role === 'planner' || role === 'requester') && (
         <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
           <div className="flex items-center justify-between mb-3">
             <p className="text-sm font-semibold text-gray-700">📝 我近期提交的發稿需求</p>

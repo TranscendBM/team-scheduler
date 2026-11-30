@@ -7,7 +7,7 @@ const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)        // Firebase user 物件
-  const [role, setRole] = useState(null)        // 'manager' | 'designer' | 'planner'
+  const [role, setRole] = useState(null)        // 'manager' | 'designer' | 'planner' | 'requester'(他部門申請人)
   const [regions, setRegions] = useState([])    // planner 負責的區域
   const [unauthorized, setUnauthorized] = useState(false) // 已登入但不在白名單/已停用
   const [loading, setLoading] = useState(true)
@@ -91,6 +91,7 @@ export function AuthProvider({ children }) {
     isManager: role === 'manager',
     isDesigner: role === 'designer',
     isPlanner: role === 'planner',
+    isRequester: role === 'requester',
     unauthorized,
     loading,
     reviewDelegation,

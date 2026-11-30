@@ -47,7 +47,10 @@ service firebase.storage {
     match /attachments/{requestId}/{fileName} {
       // 讀取：白名單即可。附件下載連結本身另帶 token，這裡是規則層再把關一次，
       // 停用/移除白名單的帳號無法再讀取任何附件。
-      allow read: if whitelisted();
+      // 他部門申請人(role == 'requester')只能讀自己送的需求的附件，不能讀別人的設計檔
+      allow read: if whitelisted()
+        && (userDoc().data.get('role', '') != 'requester'
+            || (requestExists(requestId) && requestDoc(requestId).data.submittedBy == email()));
 
       // 新增／覆蓋：
       // - manager 可管理任何需求的附件

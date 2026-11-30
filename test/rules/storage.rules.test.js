@@ -156,3 +156,35 @@ describe('Storage attachments 刪除規則', () => {
     await assertFails(deleteObject(ref(storageAs(DEACTIVATED), 'attachments/req-by-deactivated/a.pdf')))
   })
 })
+
+// 他部門申請人(role == 'requester')：附件只能讀自己送的需求的，不能讀別人的設計檔
+describe("Storage attachments — role 'requester' 只能讀自己需求的附件", () => {
+  const REQUESTER = 'requester@example.com'
+
+  beforeEach(async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore()
+      await setDoc(doc(db, 'users', REQUESTER), { email: REQUESTER, role: 'requester', active: true, regions: [] })
+      await setDoc(doc(db, 'requests', 'req-mine'), { submittedBy: REQUESTER, region: 'SD1', status: 'pending', projectName: 'x' })
+      await uploadBytes(ref(ctx.storage(), 'attachments/req-mine/seed.pdf'), SMALL_FILE)
+      await uploadBytes(ref(ctx.storage(), 'attachments/req-pending/seed.pdf'), SMALL_FILE)
+    })
+  })
+
+  it('讀得到自己那筆需求的附件', async () => {
+    const { getDownloadURL } = await import('firebase/storage')
+    await assertSucceeds(getDownloadURL(ref(storageAs(REQUESTER), 'attachments/req-mine/seed.pdf')))
+  })
+
+  it('讀不到別人需求的附件；設計師、planner 仍讀得到(行為不變)', async () => {
+    const { getDownloadURL } = await import('firebase/storage')
+    await assertFails(getDownloadURL(ref(storageAs(REQUESTER), 'attachments/req-pending/seed.pdf')))
+    await assertSucceeds(getDownloadURL(ref(storageAs(OTHER_USER), 'attachments/req-pending/seed.pdf')))
+    await assertSucceeds(getDownloadURL(ref(storageAs(SUBMITTER), 'attachments/req-pending/seed.pdf')))
+  })
+
+  it('可以上傳到自己那筆 pending 需求；不能上傳到別人的', async () => {
+    await assertSucceeds(uploadBytes(ref(storageAs(REQUESTER), 'attachments/req-mine/new.pdf'), SMALL_FILE))
+    await assertFails(uploadBytes(ref(storageAs(REQUESTER), 'attachments/req-pending/new.pdf'), SMALL_FILE))
+  })
+})

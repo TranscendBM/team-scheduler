@@ -54,3 +54,30 @@ describe('canAccess', () => {
     expect(canAccess(perms, 'tradeshow-list', 'planner')).toBe(true)
   })
 })
+
+describe("canAccess — role 'requester'(他部門申請人)", () => {
+  const allowed = ['my-dashboard', 'request/new', 'my-requests']
+
+  it('只看得到「我的儀表板、提交需求、我的需求」三頁', () => {
+    const visible = PAGES.filter((p) => canAccess({}, p.key, 'requester')).map((p) => p.key)
+    expect(visible.sort()).toEqual([...allowed].sort())
+  })
+
+  it('其他所有頁面(秀展、人員、休假、需求總表、官網…)都看不到', () => {
+    for (const p of PAGES.filter((x) => !allowed.includes(x.key))) {
+      expect(canAccess({}, p.key, 'requester'), p.key).toBe(false)
+    }
+  })
+
+  it('權限矩陣被設成 true 也沒用：矩陣只調 designer/planner，申請人固定用預設值(要擋住的頁面不會被矩陣打開)', () => {
+    const perms = Object.fromEntries(PAGES.map((p) => [p.key, { designer: true, planner: true }]))
+    expect(canAccess(perms, 'people', 'requester')).toBe(false)
+    expect(canAccess(perms, 'tradeshow-list', 'requester')).toBe(false)
+    expect(canAccess(perms, 'request/new', 'requester')).toBe(true)
+  })
+
+  it('fixed 頁面(審核、設計師儀表板…)申請人看不到；未知角色也一律看不到', () => {
+    for (const p of PAGES.filter((x) => x.fixed)) expect(canAccess({}, p.key, 'requester')).toBe(false)
+    expect(canAccess({}, 'my-dashboard', 'stranger')).toBe(false)
+  })
+})

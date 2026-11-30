@@ -12,7 +12,7 @@ import {
   assertFails,
 } from '@firebase/rules-unit-testing'
 import {
-  doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, collection, serverTimestamp, Timestamp,
+  doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, serverTimestamp, Timestamp,
 } from 'firebase/firestore'
 
 // 必須跟 storage.rules.test.js、functions/test/renameUserLogin.test.js、
@@ -831,5 +831,104 @@ describe('projects / people / leaves / settings / hbl* — 讀白名單、寫僅
   it('settings/permissions 只有 manager 能寫', async () => {
     await assertFails(setDoc(doc(dbAs(DESIGNER_A), 'settings', 'permissions'), { pages: {} }))
     await assertSucceeds(setDoc(doc(dbAs(MANAGER), 'settings', 'permissions'), { pages: {} }))
+  })
+})
+
+// ── 他部門申請人(role == 'requester')：只能發稿、看自己送的需求，團隊內部資料一律讀不到 ──
+describe("role 'requester' — 他部門申請人", () => {
+  const REQUESTER = 'requester@example.com'
+  const REQUESTER_2 = 'requester2@example.com'
+  const base = {
+    urgent: false, region: 'SD1', projectName: '他部門專案', docTypes: ['Banner'],
+    dueDate: '2026-08-01', description: '', attachments: [],
+    submittedByName: 'Evon', status: 'pending', createdAt: serverTimestamp(),
+  }
+
+  beforeEach(async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore()
+      await setDoc(doc(db, 'users', REQUESTER), { email: REQUESTER, role: 'requester', active: true, regions: [] })
+      await setDoc(doc(db, 'users', REQUESTER_2), { email: REQUESTER_2, role: 'requester', active: true, regions: [] })
+      await setDoc(doc(db, 'settings', 'permissions'), { pages: {} })
+      await setDoc(doc(db, 'settings', 'reviewDelegation'), { loginEmail: 'x@example.com' })
+      await setDoc(doc(db, 'settings', 'tradeshowTargets'), { 2027: { US: 3 } })
+      await setDoc(doc(db, 'settings', 'regionPlanners'), { 2027: {} })
+    })
+  })
+
+  it('可以讀自己的 users 文件(登入判斷角色用)，不能讀別人的', async () => {
+    await assertSucceeds(getDoc(doc(dbAs(REQUESTER), 'users', REQUESTER)))
+    await assertFails(getDoc(doc(dbAs(REQUESTER), 'users', DESIGNER_A)))
+  })
+
+  it('可以建立自己的需求並讀回；不能偽造別人的 submittedBy', async () => {
+    const ref = await assertSucceeds(addDoc(collection(dbAs(REQUESTER), 'requests'), { ...base, submittedBy: REQUESTER }))
+    await assertSucceeds(getDoc(doc(dbAs(REQUESTER), 'requests', ref.id)))
+    await assertFails(addDoc(collection(dbAs(REQUESTER), 'requests'), { ...base, submittedBy: REQUESTER_2 }))
+  })
+
+  it('看不到別人送的需求，即使地區相同；planner 負責區域的需求也看不到', async () => {
+    await seedRequest('r-planner', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
+    await seedRequest('r-other', { submittedBy: REQUESTER_2, region: 'SD1', status: 'pending', projectName: 'x' })
+    await assertFails(getDoc(doc(dbAs(REQUESTER), 'requests', 'r-planner')))
+    await assertFails(getDoc(doc(dbAs(REQUESTER), 'requests', 'r-other')))
+  })
+
+  it('不能把需求改成結案、不能動別人的需求(沒有 planner 的區域權限)', async () => {
+    await seedRequest('r1', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'reviewing', projectName: 'x' })
+    await assertFails(updateDoc(doc(dbAs(REQUESTER), 'requests', 'r1'), { status: 'completed', completedAt: serverTimestamp() }))
+  })
+
+  const teamCollections = ['projects', 'people', 'leaves', 'outings', 'newProducts', 'productLineOwners', 'designRotations', 'hblPayments', 'hblSchedule', 'hblAdStatus']
+  for (const col of teamCollections) {
+    it(`${col}: 申請人讀不到(秀展預算、人員、休假等團隊內部資料)；設計師和 planner 仍讀得到`, async () => {
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), col, 'seed'), { name: 'x' })
+      })
+      await assertFails(getDoc(doc(dbAs(REQUESTER), col, 'seed')))
+      await assertSucceeds(getDoc(doc(dbAs(DESIGNER_A), col, 'seed')))
+      await assertSucceeds(getDoc(doc(dbAs(PLANNER_SD1), col, 'seed')))
+    })
+  }
+
+  it('整個 collection 的列表查詢(projects / people)也被擋', async () => {
+    await assertFails(getDocs(collection(dbAs(REQUESTER), 'projects')))
+    await assertFails(getDocs(collection(dbAs(REQUESTER), 'people')))
+  })
+
+  it('settings：只能讀 permissions 和 reviewDelegation，其他設定(秀展目標、地區 Planner)讀不到；其他角色照舊', async () => {
+    await assertSucceeds(getDoc(doc(dbAs(REQUESTER), 'settings', 'permissions')))
+    await assertSucceeds(getDoc(doc(dbAs(REQUESTER), 'settings', 'reviewDelegation')))
+    await assertFails(getDoc(doc(dbAs(REQUESTER), 'settings', 'tradeshowTargets')))
+    await assertFails(getDoc(doc(dbAs(REQUESTER), 'settings', 'regionPlanners')))
+    await assertSucceeds(getDoc(doc(dbAs(DESIGNER_A), 'settings', 'tradeshowTargets')))
+    await assertSucceeds(getDoc(doc(dbAs(PLANNER_SD1), 'settings', 'regionPlanners')))
+  })
+
+  it('不能寫任何團隊資料(newProducts、projects、settings、users)', async () => {
+    await assertFails(setDoc(doc(dbAs(REQUESTER), 'newProducts', 'n1'), { name: 'x' }))
+    await assertFails(setDoc(doc(dbAs(REQUESTER), 'projects', 'p1'), { name: 'x' }))
+    await assertFails(setDoc(doc(dbAs(REQUESTER), 'settings', 'permissions'), { pages: {} }))
+    await assertFails(setDoc(doc(dbAs(REQUESTER), 'users', 'evil@example.com'), { email: 'evil@example.com', role: 'manager', active: true }))
+  })
+
+  it('帳號停用後什麼都讀不到', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'users', REQUESTER), { email: REQUESTER, role: 'requester', active: false })
+    })
+    await assertFails(getDoc(doc(dbAs(REQUESTER), 'settings', 'permissions')))
+  })
+})
+
+describe('isTeam() — 帳號文件缺少 role 欄位時不會誤擋', () => {
+  it('既有帳號(沒有 role 欄位)照舊讀得到團隊資料，不會因為欄位不存在而被整條規則拒絕', async () => {
+    const LEGACY = 'legacy@example.com'
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'users', LEGACY), { email: LEGACY, active: true })
+      await setDoc(doc(ctx.firestore(), 'projects', 'seed'), { name: 'x' })
+      await setDoc(doc(ctx.firestore(), 'settings', 'tradeshowTargets'), { 2027: {} })
+    })
+    await assertSucceeds(getDoc(doc(dbAs(LEGACY), 'projects', 'seed')))
+    await assertSucceeds(getDoc(doc(dbAs(LEGACY), 'settings', 'tradeshowTargets')))
   })
 })
