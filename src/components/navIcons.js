@@ -1,6 +1,6 @@
 import {
   Home, BarChart3, TrendingUp, ClipboardList, Users, FilePlus2, FileText, FolderOpen, Scale, LineChart, Calendar,
-  Umbrella, Car, Settings, Award, Palette, PackagePlus, UserCheck, CalendarClock, Sigma, PartyPopper,
+  Umbrella, Car, Award, Palette, PackagePlus, UserCheck, CalendarClock, Sigma, PartyPopper,
 } from 'lucide-react'
 
 // 單色線稿 icon(lucide-react)：側邊選單與權限設定頁共用，顏色一律用 currentColor 跟著文字色走。
@@ -23,7 +23,6 @@ export const NAV_ICONS = {
   'new-products': PackagePlus,
   'product-line-owners': UserCheck,
   people: Users,
-  settings: Settings,
   'projects-event': PartyPopper,
   'projects-award': Award,
   'projects-design': Palette,

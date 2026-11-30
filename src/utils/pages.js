@@ -43,7 +43,6 @@ export const PAGES = [
   { key: 'leave',       path: '/leave',       label: '休假預排', group: 'schedule', defaults: { designer: true,  planner: false } },
   { key: 'outings',     path: '/outings',     label: '外出通知', group: 'schedule', defaults: { designer: true,  planner: false } },
   { key: 'people',      path: '/people',      label: '人員管理', group: 'schedule', defaults: { designer: true,  planner: false } },
-  { key: 'settings',    path: '/settings',    label: '里程碑設定', group: 'schedule', defaults: { designer: false, planner: false } },
 
   // ── 專案管理（活動/報獎/設計 各自獨立維護）──
   { key: 'projects-event',  path: '/projects/event',  label: '活動', group: 'projects', defaults: { designer: true, planner: false } },

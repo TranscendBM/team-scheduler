@@ -11,7 +11,6 @@ import EventsPage from './pages/EventsPage'
 import AwardsPage from './pages/AwardsPage'
 import DesignHubPage from './pages/DesignHubPage'
 import PeoplePage from './pages/PeoplePage'
-import SettingsPage from './pages/SettingsPage'
 import LeavePage from './pages/LeavePage'
 import OutingsPage from './pages/OutingsPage'
 import NewProductsPage from './pages/NewProductsPage'
@@ -104,7 +103,8 @@ export default function App() {
         <Route path="projects/design" element={<AnyPermRoute pageKeys={['projects-design', 'projects-rotation']}><DesignHubPage /></AnyPermRoute>} />
         <Route path="projects/rotation" element={<Navigate to="/projects/design?tab=rotation" replace />} />
         <Route path="people" element={<PermRoute pageKey="people"><PeoplePage /></PermRoute>} />
-        <Route path="settings" element={<PermRoute pageKey="settings"><SettingsPage /></PermRoute>} />
+        {/* 里程碑設定頁已移除，舊連結導回儀表板 */}
+        <Route path="settings" element={<Navigate to="/dashboard-me" replace />} />
         <Route path="leave" element={<PermRoute pageKey="leave"><LeavePage /></PermRoute>} />
         <Route path="outings" element={<PermRoute pageKey="outings"><OutingsPage /></PermRoute>} />
         <Route path="new-products" element={<PermRoute pageKey="new-products"><NewProductsPage /></PermRoute>} />
