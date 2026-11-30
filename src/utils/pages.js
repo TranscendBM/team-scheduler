@@ -20,6 +20,8 @@ export const GROUPS = [
 export const PAGES = [
   // ── 總覽：個人儀表板（登入時的重點資訊）+ 甘特圖（planner/設計師工作排程）──
   { key: 'my-dashboard', path: '/dashboard-me', label: '我的儀表板', icon: '🏠', group: 'overview', defaults: { designer: true, planner: true, requester: true } },
+  // 部門工作室：全部組員的角色、近期工作與專案紀念章(設計師、Planner 預設可見；他部門申請人看不到)
+  { key: 'studio', path: '/studio', label: '部門工作室', icon: '🧸', group: 'overview', defaults: { designer: true, planner: true } },
   // manager 專用：判斷團隊人力狀況，且非 manager 角色讀 requests 全表本來就會被 Firestore 規則整體拒絕（見檔頭說明）
   { key: 'gantt', path: '/gantt', label: '甘特圖', icon: '📊', group: 'overview', fixed: 'manager' },
 

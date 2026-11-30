@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { collection, onSnapshot, query, where, doc } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -10,6 +10,12 @@ import { addDays, showCountdown, tbdLabel } from '../utils/tradeshowCountdown'
 import RequestDetailModal from '../components/RequestDetailModal'
 import CompanionCard from '../components/CompanionCard'
 import TeamHighlights from '../components/TeamHighlights'
+import UpNextCard from '../components/UpNextCard'
+import BadgeShelf from '../components/BadgeShelf'
+import { HomeStudioPreview } from '../components/StudioPreview'
+import { useCelebration } from '../components/Celebration'
+import { buildUpNext } from '../utils/upNext'
+import { deriveBadges, diffNewBadges, loadSeenBadges, saveSeenBadges } from '../utils/badges'
 import { buildCompanionMessages, avatarKey, avatarKeys } from '../utils/companionMessages'
 import { STAGES, lineMeta, categoryMeta, isLive, stageMeta, launchStatus, sortByLaunch, countByStage, localTodayStr } from '../utils/newProducts'
 
@@ -164,6 +170,23 @@ export default function DashboardPage() {
         .sort((a, b) => a.startDate.localeCompare(b.startDate))
     : []
 
+  // ── 個人首頁：接下來、專案紀念章(都由既有資料推導，不新增資料)──
+  const isTeamMember = role === 'designer' || role === 'planner'
+  const upNext = isTeamMember ? buildUpNext({ today, assignedRequests, ongoingShows, upcomingShows, myProjects }) : []
+  const meId = me?.id || ''
+  const myBadges = meId ? deriveBadges({ projects, personId: meId, today }) : []
+  // 這台裝置上看過哪些章：只有「之後新增」的才算新章；第一次只建立基準，不會把過去的章當成新的。
+  // seenBadges 在這次造訪期間固定不變(只在登入帳號改變時重讀)，所以「新」標籤會一直留到下次重新整理
+  const seenBadges = useMemo(() => loadSeenBadges(email), [email])
+  const newBadgeIds = diffNewBadges(myBadges, seenBadges).newIds
+  const { celebrate } = useCelebration()
+  useEffect(() => {
+    if (!email || !meId || projects.length === 0) return
+    const { newIds, baseline } = diffNewBadges(deriveBadges({ projects, personId: meId, today }), seenBadges)
+    saveSeenBadges(email, baseline)
+    if (newIds.length > 0) celebrate('獲得新的專案紀念章')
+  }, [email, meId, projects, today, seenBadges, celebrate])
+
   return (
     <div className="p-8 max-w-5xl mx-auto">
       <h1 className="text-2xl font-bold text-gray-800 mb-1">{user?.displayName ? `${user.displayName}，你好` : '總覽'}</h1>
@@ -182,6 +205,15 @@ export default function DashboardPage() {
           manager: { newProductAttention, showsSoon: companyUpcomingShows.length, onLeaveSoon: upcomingLeaves.length },
         })}
       />
+
+      {/* 接下來 / 專案紀念章 / 部門工作室預覽(組員專屬；他部門申請人與主管不顯示接下來與預覽) */}
+      {isTeamMember && <UpNextCard items={upNext} />}
+      {me && role !== 'requester' && (
+        <div className="mb-6 rounded-[22px] bg-white p-5 ring-1 ring-black/5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <BadgeShelf badges={myBadges} newIds={newBadgeIds} />
+        </div>
+      )}
+      {isTeamMember && <HomeStudioPreview today={today} />}
 
       {role !== 'manager' && role !== 'requester' && !me && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 mb-6 text-sm text-amber-700">

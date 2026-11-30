@@ -1,0 +1,92 @@
+import { useMemo, useState } from 'react'
+import MemberThumb from './MemberThumb'
+import MemberPanel from './MemberPanel'
+import { buildTeamHighlights } from '../utils/teamHighlights'
+import { personModelUrl } from '../utils/avatarManifest'
+import { derivePresence, PRESENCE_STYLE } from '../utils/presence'
+import { deriveBadges } from '../utils/badges'
+
+const GRAY = '#86868b'
+const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", "Microsoft JhengHei", sans-serif'
+
+// 部門工作室(純顯示元件：資料由外面傳進來，方便測試與預覽)。
+// 每位組員一個站位：靜態縮圖(輕量)+ 名字 + 友善狀態氣泡；點選後才載入那一位的 3D 與詳細資料。
+// 只有設計師與 Planner 會出現(他部門申請人、沒有名冊資料的主管不在工作室裡)。
+export default function StudioView({ people, projects, leaves, outings, users = [], manifest, today }) {
+  const [selectedId, setSelectedId] = useState(null)
+  const rows = useMemo(() => buildTeamHighlights({ people, projects, today }), [people, projects, today])
+
+  // 人員管理的公司信箱 ↔ 登入帳號的通知信箱，用來找 3D 頭像(只有主管讀得到 users，其他人靠成員資料上的連結或專案內清單)
+  const loginOf = (person) => {
+    const e = String(person.email || '').trim().toLowerCase()
+    return e ? users.find(u => String(u.notifyEmail || '').trim().toLowerCase() === e) || null : null
+  }
+  const modelOf = (person) => personModelUrl(person, loginOf(person), manifest)
+  const presenceOf = (person) => derivePresence({ personId: person.id, leaves, outings, projects, today })
+
+  const selected = rows.find(r => r.person.id === selectedId)
+
+  return (
+    <section className="relative overflow-hidden rounded-[28px] bg-[#f5f5f7] p-5 sm:p-8" style={{ fontFamily: FONT }}>
+      <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
+        <div className="absolute -top-20 -left-12 w-80 h-80 rounded-full blur-3xl" style={{ background: 'rgba(0,122,255,0.20)' }} />
+        <div className="absolute top-1/3 -right-20 w-96 h-96 rounded-full blur-3xl" style={{ background: 'rgba(175,82,222,0.16)' }} />
+        <div className="absolute -bottom-24 left-1/4 w-96 h-80 rounded-full blur-3xl" style={{ background: 'rgba(255,149,0,0.14)' }} />
+      </div>
+
+      <div className="relative">
+        <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-[#1d1d1f]">部門工作室</h1>
+        <p className="text-[14px] mt-1 mb-6" style={{ color: GRAY }}>點選同事，看看他近期負責的工作與專案紀念章</p>
+
+        {rows.length === 0 ? (
+          <p className="text-[14px]" style={{ color: GRAY }}>還沒有成員資料。</p>
+        ) : (
+          <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+            {rows.map(({ person, ongoingCount }) => {
+              const presence = presenceOf(person)
+              const ps = presence ? PRESENCE_STYLE[presence.kind] : null
+              return (
+                <li key={person.id} className="min-w-0">
+                  <button type="button" onClick={() => setSelectedId(person.id)}
+                    aria-label={`${person.name}，${person.role === 'designer' ? '設計師' : 'Planner'}${presence ? `，${presence.label}` : ''}，點選查看詳細`}
+                    className="studio-tile w-full text-center rounded-[22px] px-2 pt-3 pb-4 bg-white/90 supports-[backdrop-filter]:bg-white/55 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/70 shadow-[0_8px_30px_rgba(0,0,0,0.06)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]">
+                    <div className="h-8 flex items-start justify-center">
+                      {presence && ps && (
+                        <span className="text-[11px] font-medium rounded-full px-2 py-0.5 max-w-full truncate" style={{ color: ps.color, background: ps.bg }}>{presence.label}</span>
+                      )}
+                    </div>
+                    <div className="h-[116px] sm:h-[132px] flex items-end justify-center">
+                      <MemberThumb name={person.name} modelUrl={modelOf(person)} version={manifest?.v}
+                        imgClass="max-h-full max-w-full object-contain select-none"
+                        fallbackClass="w-20 h-20 text-2xl" />
+                    </div>
+                    <p className="text-[16px] font-semibold text-[#1d1d1f] mt-2 truncate">{person.name}</p>
+                    <p className="text-[12px] mt-0.5" style={{ color: ongoingCount > 0 ? '#007AFF' : GRAY }}>
+                      {person.role === 'designer' ? '設計師' : 'Planner'}{ongoingCount > 0 ? `・進行中 ${ongoingCount}` : ''}
+                    </p>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+
+      {selected && (
+        <MemberPanel
+          person={selected.person} items={selected.items} modelUrl={modelOf(selected.person)}
+          presence={presenceOf(selected.person)}
+          badges={deriveBadges({ projects, personId: selected.person.id, today })}
+          onClose={() => setSelectedId(null)}
+        />
+      )}
+
+      <style>{`
+        .studio-tile { transition: transform .2s ease, box-shadow .2s ease }
+        .studio-tile:hover { transform: translateY(-3px); box-shadow: 0 14px 34px rgba(0,0,0,.10) }
+        .studio-tile:active { transform: scale(.98) }
+        @media (prefers-reduced-motion: reduce) { .studio-tile { transition: none } .studio-tile:hover, .studio-tile:active { transform: none } }
+      `}</style>
+    </section>
+  )
+}

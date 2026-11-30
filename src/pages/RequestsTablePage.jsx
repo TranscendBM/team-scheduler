@@ -9,6 +9,7 @@ import { getRequestAction, groupByDesigner, overdueDays } from '../utils/request
 import { urgentInfo } from '../utils/requestUrgency'
 import RequestDetailModal from '../components/RequestDetailModal'
 import CountBadge from '../components/CountBadge'
+import { useCelebration } from '../components/Celebration'
 import SelfRequestModal from '../components/SelfRequestModal'
 
 const shortEmail = (e) => (e || '—').split('@')[0]
@@ -71,6 +72,8 @@ export default function RequestsTablePage() {
 
   const noRegion = role === 'planner' && !canReview && (!regions || regions.length === 0)
 
+  const { celebrate } = useCelebration()
+
   async function setStatus(r, next) {
     setBusy(r.id)
     try {
@@ -78,6 +81,7 @@ export default function RequestsTablePage() {
       const tsField = STATUS_TIMESTAMP[next]
       if (tsField) patch[tsField] = serverTimestamp()
       await updateDoc(doc(db, 'requests', r.id), patch)
+      if (next === 'completed') celebrate('需求已結案，辛苦了') // 輕量慶祝(每次登入最多一次、可關閉)
     } catch (e) { alert('更新失敗：' + (e.code || e.message)) }
     setBusy(null)
   }

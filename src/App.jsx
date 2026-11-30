@@ -6,6 +6,7 @@ import Layout from './components/Layout'
 import LoginPage from './pages/LoginPage'
 import GanttPage from './pages/GanttPage'
 import DashboardPage from './pages/DashboardPage'
+import StudioPage from './pages/StudioPage'
 import CalendarPage from './pages/CalendarPage'
 import EventsPage from './pages/EventsPage'
 import AwardsPage from './pages/AwardsPage'
@@ -91,6 +92,7 @@ export default function App() {
       <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
         <Route index element={<Home />} />
         <Route path="dashboard-me" element={<PermRoute pageKey="my-dashboard"><DashboardPage /></PermRoute>} />
+        <Route path="studio" element={<PermRoute pageKey="studio"><StudioPage /></PermRoute>} />
         <Route path="gantt" element={<PermRoute pageKey="gantt"><GanttPage /></PermRoute>} />
         <Route path="calendar" element={<PermRoute pageKey="calendar"><CalendarPage /></PermRoute>} />
         <Route path="tradeshow-analysis" element={<PermRoute pageKey="tradeshow-analysis"><TradeshowAnalysisPage /></PermRoute>} />

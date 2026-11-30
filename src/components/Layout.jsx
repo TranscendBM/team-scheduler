@@ -2,7 +2,7 @@ import { NavLink, Outlet } from 'react-router-dom'
 import {
   Home, BarChart3, TrendingUp, ClipboardList, Users, FilePlus2, FileText,
   FolderOpen, Scale, LineChart, Calendar, Umbrella, Car, Trophy, Settings, PartyPopper,
-  Award, Palette, Shield, PackagePlus, UserCheck, CalendarClock, Sigma,
+  Award, Palette, Shield, PackagePlus, UserCheck, CalendarClock, Sigma, Smile,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { usePermissions } from '../contexts/PermissionsContext'
@@ -10,6 +10,7 @@ import { useNotifications } from '../contexts/NotificationsContext'
 import { PAGES, GROUPS } from '../utils/pages'
 import transcendLogo from '../assets/transcend-logo.svg'
 import AssignmentAlertBanner from './AssignmentAlertBanner'
+import { CelebrationProvider, CelebrationToggle } from './Celebration'
 
 const ROLE_LABELS = { manager: '主管', designer: '設計師', planner: 'Planner', requester: '申請人' }
 
@@ -19,6 +20,7 @@ const ROLE_LABELS = { manager: '主管', designer: '設計師', planner: 'Planne
 // 本身的資料(PermissionsPage.jsx 的權限矩陣仍沿用原本的 emoji，不在這次異動範圍)。
 const NAV_ICONS = {
   'my-dashboard': Home,
+  studio: Smile,
   gantt: BarChart3,
   'tradeshow-analysis': TrendingUp,
   'tradeshow-list': ClipboardList,
@@ -69,6 +71,7 @@ export default function Layout() {
     .filter(g => g.items.length > 0)
 
   return (
+    <CelebrationProvider>
     <div className="flex h-screen bg-gray-50">
       {/* Sidebar */}
       <aside className="w-56 bg-white border-r border-gray-200 flex flex-col shadow-sm">
@@ -142,6 +145,7 @@ export default function Layout() {
               {role && <p className="text-xs text-blue-500">{ROLE_LABELS[role] || role}</p>}
             </div>
           </div>
+          <CelebrationToggle />
           <button
             onClick={logout}
             className="w-full text-xs text-gray-500 hover:text-red-500 text-left transition-colors"
@@ -157,5 +161,6 @@ export default function Layout() {
         <Outlet />
       </main>
     </div>
+    </CelebrationProvider>
   )
 }
