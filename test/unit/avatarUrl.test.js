@@ -30,3 +30,18 @@ describe('normalizeAvatarUrl', () => {
     expect(normalizeAvatarUrl('http://a.com/x.glb').error).toContain('https')
   })
 })
+
+import { resolveAvatarSrc } from '../../src/utils/avatarUrl.js'
+
+describe('resolveAvatarSrc', () => {
+  it('公司 server 的 3D 資料夾走本站中繼(網址整個編碼進 u)', () => {
+    const u = 'https://www.transcend-info.com/pr/download/elvis/3d/tingwei.glb?v=2'
+    expect(resolveAvatarSrc(u)).toBe(`/avatarProxy?u=${encodeURIComponent(u)}`)
+  })
+  it('其他網址、專案內的檔案原樣使用', () => {
+    expect(resolveAvatarSrc('https://other.example.com/x.glb')).toBe('https://other.example.com/x.glb')
+    expect(resolveAvatarSrc('/avatars/tingwei.glb?v=4')).toBe('/avatars/tingwei.glb?v=4')
+    expect(resolveAvatarSrc('')).toBe('')
+    expect(resolveAvatarSrc(undefined)).toBe('')
+  })
+})

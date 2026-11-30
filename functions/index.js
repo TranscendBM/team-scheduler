@@ -1505,6 +1505,83 @@ export const syncTradeshowsFromSheet = onSchedule(
   }
 )
 
+// ── 3D 頭像中繼 ──────────────────────────────────────────────────────────────
+// 背景：3D 頭像(.glb)放在公司 server(www.transcend-info.com)，但那台 server 沒有設定 CORS，瀏覽器不讓
+// 網站直接讀。這個函式代替瀏覽器去抓檔案，再從「本站自己的網址」(/avatarProxy，由 Hosting rewrite 轉進來)
+// 回傳，瀏覽器看到的是同源請求，不需要 CORS。回應帶 s-maxage，Hosting 的 CDN 會快取，不是每次都回來抓。
+//
+// 安全：這是公開 endpoint，絕不能變成通用代理(SSRF / 被拿去抓任意網站)。所以：
+//  - 只接受 AVATAR_PROXY_PREFIXES 開頭的 https 網址、.glb 結尾，不接受帳號密碼、port、#fragment、編碼過的 . / \
+//  - 不跟隨轉址(redirect: 'manual')，上游不是 200 就拒絕
+//  - 大小上限 15 MB(宣告的與實際讀到的都檢查)，逾時 30 秒
+//  - 內容開頭必須是 glTF 魔術字元，不是 3D 模型一律拒絕(擋掉錯誤頁、HTML)
+// 前端有同一份允許清單(src/utils/avatarUrl.js 的 AVATAR_PROXY_PREFIXES)，兩邊要一起改。
+export const AVATAR_PROXY_PREFIXES = ['https://www.transcend-info.com/pr/download/elvis/3d/']
+const AVATAR_MAX_BYTES = 15 * 1024 * 1024
+const AVATAR_ALLOWED_ORIGINS = ['https://ts-mkd.web.app', 'https://transcend-design.web.app']
+
+// → 通過回傳正規化後的網址字串，不通過回傳 null
+export function isAllowedAvatarUrl(raw) {
+  let u
+  try { u = new URL(String(raw ?? '')) } catch { return null }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.hash) return null
+  if (/%2e|%2f|%5c|\\/i.test(u.pathname)) return null
+  if (!/\.glb$/i.test(u.pathname)) return null
+  const canonical = u.origin + u.pathname
+  if (!AVATAR_PROXY_PREFIXES.some(p => canonical.startsWith(p))) return null
+  return u.toString()
+}
+
+export const avatarProxy = onRequest(
+  { region: 'asia-east1', timeoutSeconds: 60, memory: '512MiB' },
+  async (req, res) => {
+    const origin = req.get('origin')
+    if (origin && AVATAR_ALLOWED_ORIGINS.includes(origin)) res.set('Access-Control-Allow-Origin', origin)
+    res.set('Vary', 'Origin')
+    if (req.method === 'OPTIONS') {
+      res.set('Access-Control-Allow-Methods', 'GET, HEAD')
+      res.set('Access-Control-Max-Age', '86400')
+      return res.status(204).send('')
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).send('method not allowed')
+
+    const target = isAllowedAvatarUrl(req.query.u)
+    if (!target) return res.status(400).send('bad url')
+
+    try {
+      const upstream = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
+      if (upstream.status !== 200) {
+        logger.warn('3D 頭像中繼：上游回應異常', { target, status: upstream.status })
+        return res.status(502).send('upstream error')
+      }
+      if (Number(upstream.headers.get('content-length') || 0) > AVATAR_MAX_BYTES) return res.status(413).send('too large')
+
+      const chunks = []
+      let total = 0
+      for await (const chunk of upstream.body) {
+        total += chunk.length
+        if (total > AVATAR_MAX_BYTES) {
+          await upstream.body.cancel().catch(() => {})
+          return res.status(413).send('too large')
+        }
+        chunks.push(chunk)
+      }
+      const buf = Buffer.concat(chunks)
+      if (buf.length < 12 || buf.toString('latin1', 0, 4) !== 'glTF') {
+        logger.warn('3D 頭像中繼：上游內容不是 glb', { target, bytes: buf.length })
+        return res.status(415).send('not a glb')
+      }
+      res.set('Content-Type', 'model/gltf-binary')
+      // s-maxage：Hosting CDN 快取一天；換模型時前端網址改 ?v= 就會是新的快取項目
+      res.set('Cache-Control', 'public, max-age=3600, s-maxage=86400')
+      return res.status(200).send(buf)
+    } catch (e) {
+      logger.warn('3D 頭像中繼失敗', { target, error: e.message })
+      return res.status(502).send('upstream error')
+    }
+  }
+)
+
 // 附件預覽代理:提供「無 %-編碼」的乾淨網址給 Office 線上檢視器
 // (Firebase 下載連結路徑含 %2F,Office viewer 會 file not found)
 // 路徑格式:/previewFile/{docId}/{附件index}/{token前12碼} — 逐檔驗證,非公開整個 bucket

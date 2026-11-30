@@ -4,6 +4,17 @@
 // → { ok: true, url } 或 { ok: false, error }
 export const MAX_AVATAR_URL_LENGTH = 500
 
+// 公司 server 的 3D 模型資料夾沒有設定 CORS，瀏覽器不讓網站直接讀，所以這個資料夾底下的網址改走本站的
+// 中繼(Cloud Function avatarProxy，由 Hosting rewrite 成 /avatarProxy)。其他 https 網址仍直接載入。
+// 要跟 functions/index.js 的 AVATAR_PROXY_PREFIXES 保持一致(中繼那邊有同一份允許清單，不在清單內會被拒絕)。
+export const AVATAR_PROXY_PREFIXES = ['https://www.transcend-info.com/pr/download/elvis/3d/']
+
+// 實際拿去載入 3D 模型的網址：屬於上述資料夾的走中繼，其他原樣
+export function resolveAvatarSrc(url) {
+  const s = String(url ?? '')
+  return AVATAR_PROXY_PREFIXES.some(p => s.startsWith(p)) ? `/avatarProxy?u=${encodeURIComponent(s)}` : s
+}
+
 export function normalizeAvatarUrl(input) {
   const raw = String(input ?? '').trim()
   if (!raw) return { ok: true, url: '' }

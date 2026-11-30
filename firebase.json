@@ -5,6 +5,7 @@
       "public": "dist",
       "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
       "rewrites": [
+        { "source": "/avatarProxy", "function": { "functionId": "avatarProxy", "region": "asia-east1" } },
         { "source": "**", "destination": "/index.html" }
       ],
       "headers": [
@@ -23,6 +24,7 @@
       "public": "dist",
       "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
       "rewrites": [
+        { "source": "/avatarProxy", "function": { "functionId": "avatarProxy", "region": "asia-east1" } },
         { "source": "**", "destination": "/index.html" }
       ],
       "headers": [

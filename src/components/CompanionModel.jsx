@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { resolveAvatarSrc } from '../utils/avatarUrl'
 
 // 3D 角色檢視器(Google <model-viewer>，載入 .glb)。函式庫只在真的有 3D 角色時才動態載入。
 // - 模型裡有動作：依訊息語氣播放(info→idle、warn→busy、good→happy)，點一下揮手後回到原本的動作。
@@ -88,7 +89,7 @@ export default function CompanionModel({ src, poster, tone = 'info', onTap, onEr
   return (
     <model-viewer
       ref={ref}
-      src={src}
+      src={resolveAvatarSrc(src)}
       alt={label || '角色'}
       {...(poster ? { poster } : {})}
       {...attrs}
