@@ -101,10 +101,9 @@ describe('cardSummary(工作室同仁卡片摘要)', () => {
     expect(cardSummary({ person: designer, items: [] }).work.kind).toBe('none')
     expect(cardSummary({}).work.kind).toBe('none')
   })
-  it('設計師的範圍是產品分類(最多 2 個，其餘「等 N 項」)，Planner 是地區', () => {
-    const categories = [{ id: 'a', text: 'SSD' }, { id: 'b', text: '記憶卡' }, { id: 'c', text: 'DRAM' }]
-    expect(cardSummary({ person: designer, profile: { categories } }).scope).toBe('SSD、記憶卡 等 3 項')
-    expect(cardSummary({ person: designer, profile: { categories: categories.slice(0, 1) } }).scope).toBe('SSD')
+  it('範圍只有 Planner 的地區；設計師不顯示產品分類', () => {
+    const categories = [{ id: 'a', text: 'SSD' }, { id: 'b', text: '記憶卡' }]
+    expect(cardSummary({ person: designer, profile: { categories } }).scope).toBe('')
     expect(cardSummary({ person: planner, profile: { regions: ['HQ', 'TW'] } }).scope).toBe('HQ・TW')
   })
   it('提醒：新品件數、本月輪值、下一次休假(進行中的不算下一次)', () => {

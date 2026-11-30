@@ -7,6 +7,7 @@ const params = new URLSearchParams(location.search)
 const keys = (params.get('keys') || '').split(',').map(s => s.trim()).filter(Boolean)
 const base = params.get('base') || '/avatars-export'
 const port = params.get('port') || '5199'
+const wait = Number(params.get('wait')) || 500 // 貼圖大或機器慢時可加長(毫秒)
 const W = 240
 const H = 300
 const log = (msg) => { document.getElementById('log').textContent += msg + '\n' }
@@ -23,7 +24,7 @@ async function shoot(key) {
     mv.addEventListener('load', resolve, { once: true })
     mv.addEventListener('error', () => reject(new Error('模型載入失敗')), { once: true })
   })
-  await new Promise(r => setTimeout(r, 500)) // 等貼圖與陰影穩定
+  await new Promise(r => setTimeout(r, wait)) // 等貼圖與陰影穩定
   const blob = await mv.toBlob({ mimeType: 'image/png' })
   // 統一縮成 240x300，檔案才小(一張約 50–100 KB)
   const bmp = await createImageBitmap(blob)

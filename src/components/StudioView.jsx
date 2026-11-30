@@ -111,7 +111,7 @@ export default function StudioView({ people, projects, leaves, outings, users = 
                       )}
                       {sum.scope && (
                         <div>
-                          <p className="text-xs" style={{ color: GRAY }}>{person.role === 'designer' ? '負責分類' : '負責地區'}</p>
+                          <p className="text-xs" style={{ color: GRAY }}>負責地區</p>
                           <p className="text-sm text-[#1d1d1f] leading-snug line-clamp-2 break-words">{sum.scope}</p>
                         </div>
                       )}

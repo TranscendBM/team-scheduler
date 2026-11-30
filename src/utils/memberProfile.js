@@ -116,7 +116,7 @@ export function memberRegions(person, regionConfig, people, years) {
 // 工作室同仁卡片(不用點開就看得到)的摘要：目前在忙什麼、負責範圍、其他提醒。由 profileOf 的結果與專案清單推導。
 // → { work: { kind: 'ongoing' | 'next' | 'none', name, when, more }, scope, chips: [] }
 //   work：進行中的專案(取第一個，more = 其餘件數)；沒有就取最近要開始的專案；都沒有 kind 是 'none'
-//   scope：設計師=負責的產品分類(最多 2 個，其餘「等 N 項」)、Planner=負責的地區
+//   scope：只有 Planner 的負責地區；設計師的產品線負責分類不顯示(看產品線負責設計師頁)
 //   chips：新品件數、本月輪值、下一次休假/出差/外出
 export function cardSummary({ person, items = [], profile = {} } = {}) {
   const ongoing = items.filter(i => i.ongoing)
@@ -126,10 +126,7 @@ export function cardSummary({ person, items = [], profile = {} } = {}) {
   else if (upcoming) work = { kind: 'next', name: upcoming.name, when: upcoming.dateTbd ? '日期待定' : rangeText(upcoming.startDate, upcoming.endDate), more: 0 }
 
   const designer = person?.role === 'designer'
-  const cats = profile.categories || []
-  const scope = designer
-    ? cats.slice(0, 2).map(c => c.text).join('、') + (cats.length > 2 ? ` 等 ${cats.length} 項` : '')
-    : (profile.regions || []).join('・')
+  const scope = designer ? '' : (profile.regions || []).join('・')
 
   const chips = []
   const np = (profile.newProducts || []).length
