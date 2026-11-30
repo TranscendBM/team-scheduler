@@ -9,6 +9,7 @@ import { TYPE_COLORS, TYPE_LABELS } from '../utils/milestoneUtils'
 import { addDays, showCountdown, tbdLabel } from '../utils/tradeshowCountdown'
 import RequestDetailModal from '../components/RequestDetailModal'
 import CompanionCard from '../components/CompanionCard'
+import TeamHighlights from '../components/TeamHighlights'
 import { buildCompanionMessages, avatarKey, avatarKeys } from '../utils/companionMessages'
 import { STAGES, lineMeta, categoryMeta, isLive, stageMeta, launchStatus, sortByLaunch, countByStage, localTodayStr } from '../utils/newProducts'
 
@@ -264,6 +265,9 @@ export default function DashboardPage() {
       {/* 主管：近三個月秀展清單 + 活動／報獎／設計（各自獨立區塊）+ 未來一個月休假預排 */}
       {role === 'manager' && (
         <>
+          {/* 全部組員的頭像 + 各自近期負責的大型工作／專案 */}
+          <TeamHighlights people={people} projects={projects} today={today} />
+
           <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
             <div className="flex items-center justify-between mb-3">
               <p className="text-sm font-semibold text-gray-700">

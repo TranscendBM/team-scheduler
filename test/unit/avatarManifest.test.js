@@ -31,3 +31,22 @@ describe('glbUrl', () => {
     expect(glbUrl('tingwei', undefined)).toBe('/avatars/tingwei.glb?v=0')
   })
 })
+
+import { personModelUrl } from '../../src/utils/avatarManifest.js'
+
+describe('personModelUrl', () => {
+  const m = { v: 5, glb: ['ashley_lin', 'tingwei'], aliases: { tingwei135: 'tingwei' } }
+  it('自己填的連結優先', () => {
+    expect(personModelUrl({ avatarUrl: 'https://a.com/x.glb', email: 'ashley_lin@x.com' }, null, m)).toBe('https://a.com/x.glb')
+  })
+  it('沒填連結 → 用公司信箱前綴對專案內清單', () => {
+    expect(personModelUrl({ email: 'Ashley_Lin@transcend-info.com' }, null, m)).toBe('/avatars/ashley_lin.glb?v=5')
+  })
+  it('公司信箱對不到，用登入 Gmail(別名)對得到', () => {
+    expect(personModelUrl({ email: 'tingwei_x@x.com' }, { id: 'tingwei135@gmail.com', notifyEmail: 'tingwei_x@x.com' }, m)).toBe('/avatars/tingwei.glb?v=5')
+  })
+  it('都對不到 → 空字串', () => {
+    expect(personModelUrl({ email: 'nobody@x.com' }, null, m)).toBe('')
+    expect(personModelUrl(undefined, undefined, m)).toBe('')
+  })
+})

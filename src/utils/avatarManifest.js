@@ -6,6 +6,8 @@
 // 儀表板的夥伴卡片與人員管理頁共用同一份，兩邊的頭像永遠同步。
 //
 // Firebase Hosting 對不存在的檔案會回首頁(不是 404)，所以不能用「試著抓 .glb」判斷有沒有，要看清單。
+import { avatarKeys } from './companionMessages'
+
 export const EMPTY_MANIFEST = { v: 0, glb: [], aliases: {} }
 
 let manifestPromise = null
@@ -25,6 +27,14 @@ export function loadAvatarManifest() {
 export function resolveGlbKey(keys, manifest) {
   const m = manifest || EMPTY_MANIFEST
   return (keys || []).map(k => m.aliases?.[k] || k).find(k => m.glb?.includes(k)) || ''
+}
+
+// 一個人的 3D 模型網址：自己填的連結(avatarUrl)優先；沒有才用專案內清單，用公司信箱、登入 Gmail、通知信箱的前綴去對。
+// 人員管理頁、主管儀表板的團隊卡片共用這一套。person：people 文件；loginUser：對得到的 users 文件(可為 null)
+export function personModelUrl(person, loginUser, manifest) {
+  if (person?.avatarUrl) return person.avatarUrl
+  const key = resolveGlbKey(avatarKeys(person?.email, loginUser?.id, loginUser?.notifyEmail), manifest)
+  return key ? glbUrl(key, manifest) : ''
 }
 
 export function glbUrl(key, manifest) {

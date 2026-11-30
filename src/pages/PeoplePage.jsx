@@ -3,7 +3,7 @@ import AvatarPreviewModal from '../components/AvatarPreviewModal'
 import CompanionModel from '../components/CompanionModel'
 import { avatarKeys } from '../utils/companionMessages'
 import { normalizeAvatarUrl } from '../utils/avatarUrl'
-import { loadAvatarManifest, resolveGlbKey, glbUrl, EMPTY_MANIFEST } from '../utils/avatarManifest'
+import { loadAvatarManifest, resolveGlbKey, glbUrl, personModelUrl, EMPTY_MANIFEST } from '../utils/avatarManifest'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from 'firebase/firestore'
 import { httpsCallable } from 'firebase/functions'
 import { db, functions } from '../firebase'
@@ -69,10 +69,7 @@ export default function PeoplePage() {
   // (跟儀表板共用)，用公司信箱、登入 Gmail、通知信箱的前綴去對
   useEffect(() => { loadAvatarManifest().then(setAvatarManifest) }, [])
   function modelUrlOf(person) {
-    if (person.avatarUrl) return person.avatarUrl
-    const login = findLoginForPerson(person.email)
-    const key = resolveGlbKey(avatarKeys(person.email, login?.id, login?.notifyEmail), avatarManifest)
-    return key ? glbUrl(key, avatarManifest) : ''
+    return personModelUrl(person, findLoginForPerson(person.email), avatarManifest)
   }
   const [linkPreview, setLinkPreview] = useState('')
   const [managerPreview, setManagerPreview] = useState(null) // { name, src }
