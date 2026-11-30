@@ -1,35 +1,4 @@
-// Default milestone rules (weeks before show start)
-export const DEFAULT_RULES = {
-  // ── Tradeshow: flat fallback (used when no loading level) ───────
-  designerStart: 8,
-  plannerStart: 8,
-  invitationLetter: 4,
-  pressRelease: 2,
-  linkedinPreview: 1,
-  linkedinPost: 0,
-
-  // ── Tradeshow: per loading level ────────────────────────────────
-  designerStart_輕度: 6,   designerStart_中度: 8,   designerStart_高度: 10,
-  plannerStart_輕度: 6,    plannerStart_中度: 8,    plannerStart_高度: 10,
-  invitationLetter_輕度: 3, invitationLetter_中度: 4, invitationLetter_高度: 5,
-  pressRelease_輕度: 1,    pressRelease_中度: 2,    pressRelease_高度: 3,
-  linkedinPreview_輕度: 1, linkedinPreview_中度: 1, linkedinPreview_高度: 2,
-
-  // ── Seasonal KV ─────────────────────────────────────────────────
-  kvKickoff: 6,   // 發稿給設計師（活動前幾週）
-  kvRelease: 4,   // 發佈KV給業務（活動前幾週）
-}
-
-export const MILESTONE_LABELS = {
-  designerStart: '設計師開始',
-  plannerStart: 'Planner 開始',
-  invitationLetter: '邀請函',
-  pressRelease: '新聞稿',
-  linkedinPreview: 'LinkedIn 預告',
-  linkedinPost: 'LinkedIn 發文',
-  kvKickoff: 'KV 發稿',
-  kvRelease: 'KV 發佈',
-}
+// 專案類型的顏色、標籤、列表圓點與甘特圖長條的組裝。(里程碑計算與設定已於 2026-11-30 移除：長條就是專案的起訖日)
 
 export const TYPE_COLORS = {
   tradeshow: '#3B82F6',
@@ -88,62 +57,6 @@ export const LOADING_COLORS = {
   '高度': { bg: '#fca5a5', text: '#7f1d1d' },
 }
 
-/**
- * Subtract weeks from a date
- */
-function subWeeks(date, weeks) {
-  const d = new Date(date)
-  d.setDate(d.getDate() - weeks * 7)
-  return d
-}
-
-/**
- * Resolve a rule value: use per-loading-level key if available, else fall back to base key
- */
-function resolveRule(r, baseKey, loadingLevel) {
-  if (loadingLevel) {
-    const lk = `${baseKey}_${loadingLevel}`
-    if (r[lk] != null) return r[lk]
-  }
-  return r[baseKey]
-}
-
-/**
- * Calculate work start date for a person based on their role, milestone rules, and loading level
- */
-export function getWorkStart(projectStartDate, role, rules, loadingLevel) {
-  const r = { ...DEFAULT_RULES, ...rules }
-  const start = new Date(projectStartDate)
-  const baseKey = role === 'designer' ? 'designerStart' : 'plannerStart'
-  const weeks = resolveRule(r, baseKey, loadingLevel)
-  return subWeeks(start, weeks)
-}
-
-/**
- * Get all milestone dates for a trade show project (planner only)
- */
-export function getMilestones(projectStartDate, rules, loadingLevel) {
-  const r = { ...DEFAULT_RULES, ...rules }
-  const start = new Date(projectStartDate)
-  const rv = (key) => resolveRule(r, key, loadingLevel)
-  return [
-    { key: 'invitationLetter', date: subWeeks(start, rv('invitationLetter')), label: '邀請函' },
-    { key: 'pressRelease', date: subWeeks(start, rv('pressRelease')), label: '新聞稿' },
-    { key: 'linkedinPreview', date: subWeeks(start, rv('linkedinPreview')), label: 'LinkedIn 預告' },
-    { key: 'linkedinPost', date: start, label: 'LinkedIn 發文' },
-  ]
-}
-
-/**
- * Get Seasonal KV milestone dates (kickoff → release → event date)
- */
-export function getKVMilestones(eventDate, rules) {
-  const r = { ...DEFAULT_RULES, ...rules }
-  return [
-    { key: 'kvRelease', date: subWeeks(new Date(eventDate), r.kvRelease), label: '發佈KV' },
-  ]
-}
-
 // requests 集合裡的欄位(reviewedAt/createdAt)是 Firestore Timestamp(有 .toDate())或
 // 純 { seconds } 物件(視讀取路徑而定)，這裡統一轉成 Date，缺欄位/格式不明就回傳 null。
 function tsToDate(ts) {
@@ -177,7 +90,6 @@ export function buildRequestBarsForDesigner(personEmail, requests, activeStatuse
       workStart,
       workEnd: new Date(r.dueDate),
       color: TYPE_COLORS.request,
-      milestones: [],
       loadingLevel: null,
       boothSize: null,
       artworkDone: false,
@@ -187,46 +99,22 @@ export function buildRequestBarsForDesigner(personEmail, requests, activeStatuse
 }
 
 /**
- * Build gantt bars for a person across all projects
+ * 甘特圖：組出某位成員在所有專案上的長條。長條就是專案的起訖日(開始日 ~ 結束日)，
+ * 沒有另外往前推算的「工作開始日」或里程碑。
  */
-export function buildBarsForPerson(personId, projects, rules) {
+export function buildBarsForPerson(personId, projects) {
   const bars = []
   for (const project of projects) {
     const assignments = (project.assignments || []).filter(a => a.personId === personId)
     for (const assignment of assignments) {
-      let workStart, workEnd, milestones
-
-      if (project.type === 'tradeshow') {
-        const level = getLoadingLevel(project.boothSize, project.name)
-        workStart = getWorkStart(project.startDate, assignment.role, rules, level)
-        workEnd = new Date(project.endDate)
-        milestones = assignment.role === 'planner' ? getMilestones(project.startDate, rules, level) : []
-      } else if (project.type === 'seasonal_kv') {
-        // Legacy type – backward compat
-        workStart = new Date(project.startDate)
-        workEnd = new Date(project.endDate)
-        milestones = project.endDate ? getKVMilestones(project.endDate, rules) : []
-      } else if (project.type === 'design') {
-        workStart = new Date(project.startDate)
-        workEnd = new Date(project.endDate)
-        // Only '季節KV' subtype gets KV milestone
-        milestones = (project.designSubtype === '季節KV' && project.endDate)
-          ? getKVMilestones(project.endDate, rules) : []
-      } else {
-        workStart = new Date(project.startDate)
-        workEnd = new Date(project.endDate)
-        milestones = []
-      }
-
       bars.push({
         projectId: project.id,
         projectName: project.name,
         type: project.type,
         role: assignment.role,
-        workStart,
-        workEnd,
+        workStart: new Date(project.startDate),
+        workEnd: new Date(project.endDate),
         color: TYPE_COLORS[project.type] || '#6B7280',
-        milestones,
         loadingLevel: project.type === 'tradeshow'
           ? getLoadingLevel(project.boothSize, project.name)
           : null,

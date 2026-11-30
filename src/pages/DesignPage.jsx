@@ -5,7 +5,7 @@ import { useSearchParams } from 'react-router-dom'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
-import { DEFAULT_RULES, PHASE_DOT, projectPhase } from '../utils/milestoneUtils'
+import { PHASE_DOT, projectPhase } from '../utils/milestoneUtils'
 
 const KV_CATEGORIES = ['台灣節日', '親情愛情節日', '季節促銷', '購物節', '年末節慶促銷']
 const KV_REGIONS = ['WWW', 'CN/SD2', 'SD1', 'SD2']
@@ -16,19 +16,12 @@ const emptyForm = {
   designSubtype: '', kvEventDate: '', kvCategory: '', kvRegion: 'WWW', kvNote: '',
 }
 
-function addDays(dateStr, days) {
-  const d = new Date(dateStr)
-  d.setDate(d.getDate() + days)
-  return d.toISOString().split('T')[0]
-}
-
-// 設計類專案管理（含季節KV自動排程）。獨立於活動/報獎頁，各自維護互不干擾
+// 設計類專案管理（含季節KV）。獨立於活動/報獎頁，各自維護互不干擾
 export default function DesignPage() {
   const { isManager } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [projects, setProjects] = useState([])
   const [people, setPeople] = useState([])
-  const [rules, setRules] = useState(DEFAULT_RULES)
   const [showModal, setShowModal] = useState(false)
   const [editProject, setEditProject] = useState(null)
   const [form, setForm] = useState(emptyForm)
@@ -46,8 +39,6 @@ export default function DesignPage() {
     const u2 = onSnapshot(collection(db, 'people'), snap =>
       setPeople(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     const loadSettings = async () => {
-      const rd = await getDoc(doc(db, 'settings', 'milestoneRules'))
-      if (rd.exists()) setRules({ ...DEFAULT_RULES, ...rd.data() })
       const ds = await getDoc(doc(db, 'settings', 'designSubtypes'))
       if (ds.exists()) setCustomDesignSubtypes(ds.data().subtypes || [])
     }
@@ -117,7 +108,7 @@ export default function DesignPage() {
   async function handleSave() {
     if (!isManager || !form.name) return
     const isKV = form.designSubtype === '季節KV'
-    if (isKV && !form.kvEventDate) return
+    if (isKV && (!form.startDate || !form.kvEventDate)) return
     if (!isKV && (!form.startDate || !form.endDate)) return
     setSaving(true)
 
@@ -129,10 +120,8 @@ export default function DesignPage() {
     }
 
     if (isKV) {
-      const r = { ...DEFAULT_RULES, ...rules }
-      const kickoff = addDays(form.kvEventDate, -(r.kvKickoff * 7))
       data = {
-        ...data, startDate: kickoff, endDate: form.kvEventDate,
+        ...data, startDate: form.startDate, endDate: form.kvEventDate,
         kvCategory: form.kvCategory, kvRegion: form.kvRegion, note: form.kvNote,
       }
     } else {
@@ -183,14 +172,7 @@ export default function DesignPage() {
   const isKV = form.designSubtype === '季節KV'
   const todayStr = new Date().toISOString().slice(0, 10)
 
-  const kvPreviewKickoff = isKV && form.kvEventDate
-    ? addDays(form.kvEventDate, -((rules.kvKickoff || DEFAULT_RULES.kvKickoff) * 7))
-    : null
-  const kvPreviewRelease = isKV && form.kvEventDate
-    ? addDays(form.kvEventDate, -((rules.kvRelease || DEFAULT_RULES.kvRelease) * 7))
-    : null
-
-  const canSave = form.name && (isKV ? !!form.kvEventDate : (!!form.startDate && !!form.endDate))
+  const canSave = form.name && (isKV ? (!!form.startDate && !!form.kvEventDate) : (!!form.startDate && !!form.endDate))
 
   return (
     <div className="flex flex-col h-full">
@@ -340,20 +322,17 @@ export default function DesignPage() {
               {isKV ? (
                 <>
                   <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">開始日期（發稿）*</label>
+                    <input type="date" value={form.startDate} disabled={!isManager}
+                      onChange={e => setForm(f => ({ ...f, startDate: e.target.value }))}
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-500" />
+                  </div>
+                  <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">節慶日期 *</label>
                     <input type="date" value={form.kvEventDate} disabled={!isManager}
                       onChange={e => setForm(f => ({ ...f, kvEventDate: e.target.value }))}
                       className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-500" />
-                    <p className="text-xs text-gray-500 mt-1">KV 發稿與發佈日期依里程碑設定自動計算</p>
                   </div>
-                  {kvPreviewKickoff && (
-                    <div className="bg-indigo-50 border border-indigo-100 rounded-lg px-4 py-3 text-sm space-y-1">
-                      <p className="font-medium text-indigo-700 mb-1">自動計算預覽</p>
-                      <p className="text-indigo-600"><Icon name="clipboard" />發稿（Kick off）：{kvPreviewKickoff}</p>
-                      <p className="text-indigo-600"><Icon name="rocket" />發佈KV：{kvPreviewRelease}</p>
-                      <p className="text-indigo-600"><Icon name="target" />節慶日期：{form.kvEventDate}</p>
-                    </div>
-                  )}
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">類別</label>

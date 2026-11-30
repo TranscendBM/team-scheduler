@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react'
 import Icon from '../components/Icon'
-import { collection, onSnapshot, doc, getDoc } from 'firebase/firestore'
+import { collection, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
-import {
-  TYPE_COLORS, TYPE_LABELS, DEFAULT_RULES,
-  getWorkStart, getMilestones, getKVMilestones, getLoadingLevel,
-} from '../utils/milestoneUtils'
+import { TYPE_COLORS, TYPE_LABELS } from '../utils/milestoneUtils'
 
 const MONTHS_LABEL = ['一月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '十一月', '十二月']
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
@@ -18,15 +15,9 @@ const LEAVE_COLORS = {
   '其他': '#d1d5db',
 }
 
-// Format a Date object to YYYY-MM-DD using LOCAL time (avoids UTC shift)
-function toLocalDateStr(d) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
 export default function CalendarPage() {
   const [projects, setProjects] = useState([])
   const [leaves, setLeaves] = useState([])
-  const [rules, setRules] = useState(DEFAULT_RULES)
   const [today] = useState(new Date())
   const [viewDate, setViewDate] = useState(new Date(today.getFullYear(), today.getMonth(), 1))
 
@@ -37,11 +28,6 @@ export default function CalendarPage() {
     const unsub2 = onSnapshot(collection(db, 'leaves'), snap => {
       setLeaves(snap.docs.map(d => ({ id: d.id, ...d.data() })))
     })
-    const loadRules = async () => {
-      const rDoc = await getDoc(doc(db, 'settings', 'milestoneRules'))
-      if (rDoc.exists()) setRules({ ...DEFAULT_RULES, ...rDoc.data() })
-    }
-    loadRules()
     return () => { unsub1(); unsub2() }
   }, [])
 
@@ -54,7 +40,7 @@ export default function CalendarPage() {
   function nextMonth() { setViewDate(new Date(year, month + 1, 1)) }
   function goToday() { setViewDate(new Date(today.getFullYear(), today.getMonth(), 1)) }
 
-  // Build milestone events for each day (only key dates, not full spans)
+  // 每一天的重點日期(只列關鍵日，不畫整段期間)
   function getMilestoneEventsForDay(day) {
     const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
     const events = []
@@ -64,50 +50,14 @@ export default function CalendarPage() {
       const color = TYPE_COLORS[p.type] || '#6B7280'
 
       if (p.type === 'tradeshow') {
-        const level = getLoadingLevel(p.boothSize, p.name)
-
-        // Designer work start
-        const dsDate = toLocalDateStr(getWorkStart(p.startDate, 'designer', rules, level))
-        if (dsDate === dateStr) {
-          events.push({ key: `${p.id}-ds`, label: p.name, sub: '設計師開始', color, dot: 'pencil' })
-        }
-
-        // Planner work start
-        const psDate = toLocalDateStr(getWorkStart(p.startDate, 'planner', rules, level))
-        if (psDate === dateStr) {
-          events.push({ key: `${p.id}-ps`, label: p.name, sub: 'Planner開始', color, dot: 'clipboard' })
-        }
-
-        // Tradeshow milestones (邀請函, 新聞稿, LI預告, LI發文)
-        const milestones = getMilestones(p.startDate, rules, level)
-        for (const ms of milestones) {
-          if (toLocalDateStr(ms.date) === dateStr) {
-            const isShowDay = ms.key === 'linkedinPost'
-            events.push({
-              key: `${p.id}-${ms.key}`,
-              label: p.name,
-              sub: isShowDay ? '展覽開始' : ms.label,
-              color,
-              dot: isShowDay ? 'rocket' : 'diamond',
-            })
-          }
+        if (p.startDate === dateStr) {
+          events.push({ key: `${p.id}-start`, label: p.name, sub: '展覽開始', color, dot: 'rocket' })
         }
 
       } else if (p.type === 'design' || p.type === 'seasonal_kv') {
         // Design project start
         if (p.startDate === dateStr) {
           events.push({ key: `${p.id}-start`, label: p.name, sub: '設計開始', color, dot: 'pencil' })
-        }
-
-        // KV release milestone
-        const isKV = p.type === 'seasonal_kv' || (p.type === 'design' && p.designSubtype === '季節KV')
-        if (isKV && p.endDate) {
-          const kvMs = getKVMilestones(p.endDate, rules)
-          for (const ms of kvMs) {
-            if (toLocalDateStr(ms.date) === dateStr) {
-              events.push({ key: `${p.id}-${ms.key}`, label: p.name, sub: ms.label, color, dot: '◆' })
-            }
-          }
         }
 
         // End / event date
@@ -233,16 +183,10 @@ export default function CalendarPage() {
 
         {/* Legend */}
         <div className="mt-5 space-y-2">
-          <p className="text-sm font-medium text-gray-500">里程碑圖例</p>
+          <p className="text-sm font-medium text-gray-500">圖例</p>
           <div className="flex flex-wrap gap-x-5 gap-y-1.5">
             <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span><Icon name="pencil" bare /></span><span>設計師/設計開始</span>
-            </div>
-            <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span><Icon name="clipboard" bare /></span><span>Planner開始</span>
-            </div>
-            <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span>◆</span><span>邀請函・新聞稿・LinkedIn・KV里程碑</span>
+              <span><Icon name="pencil" bare /></span><span>設計開始</span>
             </div>
             <div className="flex items-center gap-1.5 text-base text-gray-500">
               <span><Icon name="rocket" bare /></span><span>展覽開始</span>

@@ -3,7 +3,7 @@ import Icon from './Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { collection, addDoc, updateDoc, doc, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
-import { getWorkStart, getLoadingLevel, LOADING_COLORS, DEFAULT_RULES } from '../utils/milestoneUtils'
+import { getLoadingLevel, LOADING_COLORS } from '../utils/milestoneUtils'
 import { OFFICE_CURRENCY } from '../utils/officeCurrency'
 
 const BOOTH_FORMATS = ['標準', '特裝', '空地', 'Show Kit', 'Counter Booth']
@@ -50,9 +50,9 @@ function formFromProject(p) {
 const hasBudgetData = (p) => !!p && (NUMBER_FIELDS.some(k => p[k] !== undefined && p[k] !== null && p[k] !== '') || !!p.boothFormat)
 
 // 秀展新增/編輯彈窗（獨立於一般專案，供秀展相關頁面共用）。
-// props: project（編輯目標，null=新增）、people、rules、onClose、onSaved（儲存後回呼，傳回最新 doc id）、
+// props: project（編輯目標，null=新增）、people、onClose、onSaved（儲存後回呼，傳回最新 doc id）、
 //   readOnly（非 manager 檢視:所有欄位唯讀、不顯示儲存鈕 —— Firestore 規則本來就只允許 manager 寫 projects，這裡只是配合的唯讀 UI)
-export default function TradeshowEditModal({ project, people, rules, onClose, onSaved, readOnly = false }) {
+export default function TradeshowEditModal({ project, people, onClose, onSaved, readOnly = false }) {
   const [form, setForm] = useState(formFromProject(project))
   const [showBudget, setShowBudget] = useState(hasBudgetData(project))
   const [saving, setSaving] = useState(false)
@@ -355,22 +355,6 @@ export default function TradeshowEditModal({ project, people, rules, onClose, on
             {people.length === 0 && <p className="text-sm text-gray-500">請先在「人員管理」新增成員</p>}
           </div>
 
-          {form.startDate && form.assignments.length > 0 && (
-            <div className="bg-blue-50 rounded-lg p-3">
-              <p className="text-xs font-medium text-blue-700 mb-2">自動計算工作區間預覽</p>
-              {form.assignments.map(a => {
-                const person = people.find(pe => pe.id === a.personId)
-                if (!person) return null
-                const workStart = getWorkStart(form.startDate, a.role, rules || DEFAULT_RULES)
-                return (
-                  <p key={a.personId} className="text-xs text-blue-600">
-                    {person.name} ({a.role === 'designer' ? '設計師' : 'Planner'})：
-                    {workStart.toLocaleDateString('zh-TW')} ~ {form.endDate}
-                  </p>
-                )
-              })}
-            </div>
-          )}
         </fieldset>
         <div className="px-6 py-4 border-t flex gap-3 justify-end sticky bottom-0 bg-white">
           <button onClick={onClose} className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">

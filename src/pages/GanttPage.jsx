@@ -2,9 +2,9 @@ import { useEffect, useState, useRef } from 'react'
 import Icon from '../components/Icon'
 import { comparePeople } from '../utils/peopleOrder'
 import { useNavigate } from 'react-router-dom'
-import { collection, onSnapshot, doc, getDoc } from 'firebase/firestore'
+import { collection, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
-import { buildBarsForPerson, buildRequestBarsForDesigner, TYPE_LABELS, DEFAULT_RULES, LOADING_COLORS } from '../utils/milestoneUtils'
+import { buildBarsForPerson, buildRequestBarsForDesigner, TYPE_LABELS, LOADING_COLORS } from '../utils/milestoneUtils'
 import { ACTIVE_STATUSES } from '../utils/requestConstants'
 
 // 工作條點下去要跳去哪個頁面(帶 ?open=id，目的頁自己找到該筆資料並開啟編輯/詳情視窗)
@@ -111,7 +111,6 @@ export default function GanttPage() {
   const [leaves, setLeaves] = useState([])
   const [requests, setRequests] = useState([])
   const [users, setUsers] = useState([])
-  const [rules, setRules] = useState(DEFAULT_RULES)
   const [viewMode, setViewMode] = useState('year') // 'year' | 'month' | 'week'
   const [anchor, setAnchor] = useState(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d })
   const [tooltip, setTooltip] = useState(null)
@@ -151,11 +150,6 @@ export default function GanttPage() {
     const unsub5 = onSnapshot(collection(db, 'users'), snap => {
       setUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })))
     })
-    const loadRules = async () => {
-      const rDoc = await getDoc(doc(db, 'settings', 'milestoneRules'))
-      if (rDoc.exists()) setRules({ ...DEFAULT_RULES, ...rDoc.data() })
-    }
-    loadRules()
     return () => { unsub1(); unsub2(); unsub3(); unsub4(); unsub5() }
   }, [])
 
@@ -255,7 +249,7 @@ export default function GanttPage() {
     const requestBars = person.role === 'designer'
       ? buildRequestBarsForDesigner(loginEmailFor(person), requests, ACTIVE_STATUSES)
       : []
-    const bars = [...buildBarsForPerson(person.id, projects, rules), ...requestBars].filter(b => {
+    const bars = [...buildBarsForPerson(person.id, projects), ...requestBars].filter(b => {
       const s = new Date(b.workStart), e = new Date(b.workEnd)
       return s <= viewEnd && e >= viewStart
     })
@@ -526,22 +520,6 @@ export default function GanttPage() {
                               ✓出稿
                             </span>
                           )}
-
-                          {/* Milestone diamonds */}
-                          {bar.milestones.map((ms) => {
-                            const msOff = dayOffset(ms.date)
-                            const bsOff = dayOffset(clampedStart)
-                            const bDays = Math.round((clampedEnd - clampedStart) / 86400000) + 1
-                            if (msOff < bsOff || msOff > bsOff + bDays) return null
-                            const msPct = ((msOff - bsOff) / bDays) * 100
-                            return (
-                              <div key={ms.key}
-                                className="absolute top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-white rotate-45 border border-white/50 shadow-sm"
-                                style={{ left: `${msPct}%`, zIndex: 6 }}
-                                title={ms.label}
-                              />
-                            )
-                          })}
                         </div>
                       )
                     })}
@@ -576,14 +554,6 @@ export default function GanttPage() {
           <p className="text-gray-500">
             {new Date(tooltip.bar.workStart).toLocaleDateString('zh-TW')} – {new Date(tooltip.bar.workEnd).toLocaleDateString('zh-TW')}
           </p>
-          {tooltip.bar.milestones.length > 0 && (
-            <div className="mt-2 pt-2 border-t border-gray-700">
-              <p className="text-gray-500 mb-1">里程碑</p>
-              {tooltip.bar.milestones.map(ms => (
-                <p key={ms.key} className="text-gray-500">◆ {ms.label}：{new Date(ms.date).toLocaleDateString('zh-TW')}</p>
-              ))}
-            </div>
-          )}
           <p className="text-gray-500 mt-2 pt-2 border-t border-gray-700">點擊查看詳情 →</p>
         </div>
       )}
