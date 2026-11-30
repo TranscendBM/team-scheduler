@@ -6,7 +6,7 @@ import { personModelUrl } from '../utils/avatarManifest'
 import { derivePresence, PRESENCE_STYLE } from '../utils/presence'
 import { deriveBadges } from '../utils/badges'
 import { isNewProductPlanner, plannerNewProducts } from '../utils/newProductPlanner'
-import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, memberRotation, memberStarredRequests } from '../utils/memberProfile'
+import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, memberRotation, memberStarredRequests, cardSummary } from '../utils/memberProfile'
 
 const GRAY = '#86868b'
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", "Microsoft JhengHei", sans-serif'
@@ -66,14 +66,15 @@ export default function StudioView({ people, projects, leaves, outings, users = 
           <p className="text-sm" style={{ color: GRAY }}>還沒有成員資料。</p>
         ) : (
           <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-            {rows.map(({ person, ongoingCount }) => {
+            {rows.map(({ person, items, ongoingCount }) => {
               const presence = presenceOf(person)
+              const sum = cardSummary({ person, items, profile: profileOf(person) })
               const ps = presence ? PRESENCE_STYLE[presence.kind] : null
               return (
                 <li key={person.id} className="min-w-0">
                   <button type="button" onClick={() => setSelectedId(person.id)}
                     aria-label={`${person.name}，${person.role === 'designer' ? '設計師' : 'Planner'}${presence ? `，${presence.label}` : ''}，點選查看詳細`}
-                    className="studio-tile w-full text-center rounded-[22px] px-2 pt-3 pb-4 bg-white/90 supports-[backdrop-filter]:bg-white/55 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/70 shadow-[0_8px_30px_rgba(0,0,0,0.06)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]">
+                    className="studio-tile w-full h-full flex flex-col justify-start text-center rounded-[22px] px-2 pt-3 pb-4 bg-white/90 supports-[backdrop-filter]:bg-white/55 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/70 shadow-[0_8px_30px_rgba(0,0,0,0.06)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]">
                     <div className="h-8 flex items-start justify-center">
                       {presence && ps && (
                         <span className="text-xs font-medium rounded-full px-2 py-0.5 max-w-full truncate" style={{ color: ps.color, background: ps.bg }}>{presence.label}</span>
@@ -88,6 +89,29 @@ export default function StudioView({ people, projects, leaves, outings, users = 
                     <p className="text-note mt-0.5" style={{ color: ongoingCount > 0 ? '#007AFF' : GRAY }}>
                       {person.role === 'designer' ? '設計師' : 'Planner'}{ongoingCount > 0 ? `・進行中 ${ongoingCount}` : ''}
                     </p>
+                    {/* 不用點開就看得到：目前的工作、負責範圍、新品/輪值/下次休假 */}
+                    <div className="mt-3 pt-3 border-t border-black/5 text-left space-y-2">
+                      <div>
+                        <p className="text-xs" style={{ color: GRAY }}>{sum.work.kind === 'next' ? `接下來・${sum.work.when}` : '目前工作'}</p>
+                        <p className="text-sm text-[#1d1d1f] leading-snug line-clamp-2 break-words">
+                          {sum.work.kind === 'none' ? <span style={{ color: GRAY }}>近期沒有大型專案</span> : sum.work.name}
+                          {sum.work.more > 0 && <span className="text-xs ml-1" style={{ color: GRAY }}>+{sum.work.more}</span>}
+                        </p>
+                      </div>
+                      {sum.scope && (
+                        <div>
+                          <p className="text-xs" style={{ color: GRAY }}>{person.role === 'designer' ? '負責分類' : '負責地區'}</p>
+                          <p className="text-sm text-[#1d1d1f] leading-snug line-clamp-2 break-words">{sum.scope}</p>
+                        </div>
+                      )}
+                      {sum.chips.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {sum.chips.map(c => (
+                            <span key={c} className="text-xs rounded-full px-2 py-0.5 bg-black/[0.05] text-[#1d1d1f] max-w-full truncate">{c}</span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </button>
                 </li>
               )

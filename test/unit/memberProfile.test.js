@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions } from '../../src/utils/memberProfile.js'
+import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, cardSummary } from '../../src/utils/memberProfile.js'
 
 const today = '2026-12-01'
 
@@ -81,5 +81,40 @@ describe('memberRegions — Planner 負責的地區', () => {
   it('不是 Planner(設計師)回傳空陣列；沒資料不會噴錯', () => {
     expect(memberRegions(people[2], {}, people, [2026])).toEqual([])
     expect(memberRegions(undefined, undefined, undefined, undefined)).toEqual([])
+  })
+})
+
+describe('cardSummary(工作室同仁卡片摘要)', () => {
+  const designer = { id: 'd', role: 'designer', name: 'Yuna' }
+  const planner = { id: 'p', role: 'planner', name: 'Rachel' }
+  const items = [
+    { id: '1', name: 'CES', ongoing: true, startDate: '2026-11-01', endDate: '2026-12-01' },
+    { id: '2', name: 'MWC', ongoing: true, startDate: '2026-11-05', endDate: '2026-12-02' },
+    { id: '3', name: 'Computex', ongoing: false, startDate: '2027-05-01', endDate: '2027-05-04' },
+  ]
+  it('有進行中的專案：取第一個，並標出其餘件數', () => {
+    const r = cardSummary({ person: designer, items })
+    expect(r.work).toEqual({ kind: 'ongoing', name: 'CES', when: '', more: 1 })
+  })
+  it('沒有進行中就列最近要開始的專案(含日期)；什麼都沒有是 none', () => {
+    expect(cardSummary({ person: designer, items: [items[2]] }).work).toMatchObject({ kind: 'next', name: 'Computex', when: '5/1–5/4' })
+    expect(cardSummary({ person: designer, items: [] }).work.kind).toBe('none')
+    expect(cardSummary({}).work.kind).toBe('none')
+  })
+  it('設計師的範圍是產品分類(最多 2 個，其餘「等 N 項」)，Planner 是地區', () => {
+    const categories = [{ id: 'a', text: 'SSD' }, { id: 'b', text: '記憶卡' }, { id: 'c', text: 'DRAM' }]
+    expect(cardSummary({ person: designer, profile: { categories } }).scope).toBe('SSD、記憶卡 等 3 項')
+    expect(cardSummary({ person: designer, profile: { categories: categories.slice(0, 1) } }).scope).toBe('SSD')
+    expect(cardSummary({ person: planner, profile: { regions: ['HQ', 'TW'] } }).scope).toBe('HQ・TW')
+  })
+  it('提醒：新品件數、本月輪值、下一次休假(進行中的不算下一次)', () => {
+    const profile = {
+      newProducts: [{}, {}], newProductsAll: false,
+      rotation: [{ current: true, tracks: ['Transcend Info', 'IG'] }, { current: false, tracks: ['工控 DM'] }],
+      schedule: [{ current: true, label: '休息', range: '11/30' }, { current: false, label: '出差', range: '12/5–12/9' }],
+    }
+    expect(cardSummary({ person: designer, profile }).chips).toEqual(['新品 2 項', '本月輪值 Transcend Info、IG', '出差 12/5–12/9'])
+    expect(cardSummary({ person: planner, profile: { newProducts: [{}], newProductsAll: true } }).chips).toEqual(['新品 1 項(全部)'])
+    expect(cardSummary({ person: designer, profile: {} }).chips).toEqual([])
   })
 })

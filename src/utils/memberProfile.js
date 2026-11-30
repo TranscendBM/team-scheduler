@@ -94,3 +94,31 @@ export function memberRegions(person, regionConfig, people, years) {
   }
   return REGIONS.filter(r => keys.has(r.key)).map(r => r.label)
 }
+
+// 工作室同仁卡片(不用點開就看得到)的摘要：目前在忙什麼、負責範圍、其他提醒。由 profileOf 的結果與專案清單推導。
+// → { work: { kind: 'ongoing' | 'next' | 'none', name, when, more }, scope, chips: [] }
+//   work：進行中的專案(取第一個，more = 其餘件數)；沒有就取最近要開始的專案；都沒有 kind 是 'none'
+//   scope：設計師=負責的產品分類(最多 2 個，其餘「等 N 項」)、Planner=負責的地區
+//   chips：新品件數、本月輪值、下一次休假/出差/外出
+export function cardSummary({ person, items = [], profile = {} } = {}) {
+  const ongoing = items.filter(i => i.ongoing)
+  const upcoming = items.find(i => !i.ongoing && i.startDate && !i.dateTbd) || items.find(i => !i.ongoing)
+  let work = { kind: 'none', name: '', when: '', more: 0 }
+  if (ongoing.length > 0) work = { kind: 'ongoing', name: ongoing[0].name, when: '', more: ongoing.length - 1 }
+  else if (upcoming) work = { kind: 'next', name: upcoming.name, when: upcoming.dateTbd ? '日期待定' : rangeText(upcoming.startDate, upcoming.endDate), more: 0 }
+
+  const designer = person?.role === 'designer'
+  const cats = profile.categories || []
+  const scope = designer
+    ? cats.slice(0, 2).map(c => c.text).join('、') + (cats.length > 2 ? ` 等 ${cats.length} 項` : '')
+    : (profile.regions || []).join('・')
+
+  const chips = []
+  const np = (profile.newProducts || []).length
+  if (np > 0) chips.push(profile.newProductsAll ? `新品 ${np} 項(全部)` : `新品 ${np} 項`)
+  const cur = (profile.rotation || []).find(r => r.current)
+  if (cur) chips.push(`本月輪值 ${cur.tracks.join('、')}`)
+  const nextOff = (profile.schedule || []).find(s => !s.current)
+  if (nextOff) chips.push(`${nextOff.label} ${nextOff.range}`)
+  return { work, scope, chips }
+}
