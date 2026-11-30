@@ -1,5 +1,5 @@
 {
-  "v": 3,
-  "glb": ["ashley_lin"],
-  "aliases": {}
+  "v": 4,
+  "glb": ["ashley_lin", "tingwei"],
+  "aliases": { "tingwei135": "tingwei" }
 }
