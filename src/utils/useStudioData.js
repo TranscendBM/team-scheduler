@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react'
-import { collection, onSnapshot } from 'firebase/firestore'
+import { collection, doc, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 import { loadAvatarManifest, EMPTY_MANIFEST } from './avatarManifest'
 
 // 部門工作室與首頁小預覽共用的資料訂閱：人員、專案、休假、外出(團隊成員都讀得到)，
 // 主管另外多讀 users(用登入帳號對應 3D 頭像)——非主管讀不到 users，所以不訂閱，避免 permission-denied。
 // enabled=false 時什麼都不訂閱(例如他部門申請人)。
-export function useStudioData({ enabled = true, isManager = false } = {}) {
+// detail=true(部門工作室頁)才多讀新品、產品線負責人、地區 Planner 設定，給成員面板顯示負責範圍與新品；首頁小預覽不需要。
+export function useStudioData({ enabled = true, isManager = false, detail = false } = {}) {
   const [people, setPeople] = useState([])
   const [projects, setProjects] = useState([])
   const [leaves, setLeaves] = useState([])
   const [outings, setOutings] = useState([])
   const [users, setUsers] = useState([])
+  const [newProducts, setNewProducts] = useState([])
+  const [ownerDocs, setOwnerDocs] = useState([])
+  const [regionConfig, setRegionConfig] = useState(null)
   const [manifest, setManifest] = useState(EMPTY_MANIFEST)
 
   useEffect(() => {
@@ -24,8 +28,13 @@ export function useStudioData({ enabled = true, isManager = false } = {}) {
       onSnapshot(collection(db, 'outings'), s => setOutings(rows(s))),
     ]
     if (isManager) unsubs.push(onSnapshot(collection(db, 'users'), s => setUsers(rows(s))))
+    if (detail) {
+      unsubs.push(onSnapshot(collection(db, 'newProducts'), s => setNewProducts(rows(s))))
+      unsubs.push(onSnapshot(collection(db, 'productLineOwners'), s => setOwnerDocs(rows(s))))
+      unsubs.push(onSnapshot(doc(db, 'settings', 'regionPlanners'), s => setRegionConfig(s.exists() ? s.data() : {})))
+    }
     return () => unsubs.forEach(u => u())
-  }, [enabled, isManager])
+  }, [enabled, isManager, detail])
 
   useEffect(() => {
     let alive = true
@@ -33,5 +42,5 @@ export function useStudioData({ enabled = true, isManager = false } = {}) {
     return () => { alive = false }
   }, [enabled])
 
-  return { people, projects, leaves, outings, users, manifest }
+  return { people, projects, leaves, outings, users, manifest, newProducts, ownerDocs, regionConfig }
 }

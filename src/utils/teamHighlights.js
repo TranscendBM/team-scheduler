@@ -36,6 +36,8 @@ export function buildTeamHighlights({ people, projects, today, horizonDays = 90 
       .map(p => ({
         id: p.id, name: p.name || '(未命名)', type: p.type, startDate: p.startDate || '', endDate: p.endDate || '',
         dateTbd: !!p.dateTbd, ongoing: isOngoing(p, today),
+        // 成員面板的詳細版用：他在這個專案的職務、分公司、地點
+        role: (p.assignments || []).find(a => a.personId === person.id)?.role || '', office: p.office || '', location: p.location || '',
       }))
       .sort((a, b) => (Number(b.ongoing) - Number(a.ongoing)) || a.startDate.localeCompare(b.startDate) || a.name.localeCompare(b.name))
     return { person, items, ongoingCount: items.filter(i => i.ongoing).length }

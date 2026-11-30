@@ -5,6 +5,7 @@ import { buildTeamHighlights } from '../utils/teamHighlights'
 import { personModelUrl } from '../utils/avatarManifest'
 import { derivePresence, PRESENCE_STYLE } from '../utils/presence'
 import { deriveBadges } from '../utils/badges'
+import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions } from '../utils/memberProfile'
 
 const GRAY = '#86868b'
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", "Microsoft JhengHei", sans-serif'
@@ -12,7 +13,7 @@ const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "
 // 部門工作室(純顯示元件：資料由外面傳進來，方便測試與預覽)。
 // 每位組員一個站位：靜態縮圖(輕量)+ 名字 + 友善狀態氣泡；點選後才載入那一位的 3D 與詳細資料。
 // 只有設計師與 Planner 會出現(他部門申請人、沒有名冊資料的主管不在工作室裡)。
-export default function StudioView({ people, projects, leaves, outings, users = [], manifest, today }) {
+export default function StudioView({ people, projects, leaves, outings, users = [], manifest, today, newProducts = [], ownerDocs = [], regionConfig = null }) {
   const [selectedId, setSelectedId] = useState(null)
   const rows = useMemo(() => buildTeamHighlights({ people, projects, today }), [people, projects, today])
 
@@ -25,6 +26,21 @@ export default function StudioView({ people, projects, leaves, outings, users = 
   const presenceOf = (person) => derivePresence({ personId: person.id, leaves, outings, projects, today })
 
   const selected = rows.find(r => r.person.id === selectedId)
+
+  // 成員面板的額外資訊(只在點開某位同事時才計算)：近期行程、負責範圍(設計師=產品分類，Planner=地區)、新品
+  function profileOf(person) {
+    const loginEmail = loginOf(person)?.id || '' // 登入信箱只有主管讀得到；沒有就用名字對負責人資料
+    const year = Number(String(today).slice(0, 4))
+    const designer = person.role === 'designer'
+    return {
+      today,
+      contactEmail: person.email || '',
+      schedule: upcomingSchedule({ personId: person.id, leaves, outings, today }),
+      categories: designer ? ownedCategories(person, ownerDocs, { email: loginEmail }) : [],
+      newProducts: designer ? memberNewProducts(person, newProducts, ownerDocs, { email: loginEmail }) : [],
+      regions: memberRegions(person, regionConfig, people, [year, year + 1]),
+    }
+  }
 
   return (
     <section className="relative overflow-hidden rounded-[28px] bg-[#f5f5f7] p-5 sm:p-8" style={{ fontFamily: FONT }}>
@@ -77,6 +93,7 @@ export default function StudioView({ people, projects, leaves, outings, users = 
           person={selected.person} items={selected.items} modelUrl={modelOf(selected.person)}
           presence={presenceOf(selected.person)}
           badges={deriveBadges({ projects, personId: selected.person.id, today })}
+          extra={profileOf(selected.person)}
           onClose={() => setSelectedId(null)}
         />
       )}

@@ -8,8 +8,8 @@ const PREVIEW_COUNT = 8
 
 // 紀念章列：個人首頁(自己的章)與工作室成員面板(同事的章)共用。
 // 刻意不顯示章的總數、不排名、不比較；只呈現一枚一枚的專案記憶。newIds：剛獲得、還沒看過的章，會標「新」。
-export default function BadgeShelf({ badges, newIds = [], title = '專案紀念章', emptyText = '專案結案後，參與的專案會在這裡留下紀念章。', compact = false }) {
-  const [all, setAll] = useState(false)
+export default function BadgeShelf({ badges, newIds = [], title = '專案紀念章', emptyText = '專案結案後，參與的專案會在這裡留下紀念章。', compact = false, defaultAll = false }) {
+  const [all, setAll] = useState(defaultAll)
   const list = all ? badges : badges.slice(0, PREVIEW_COUNT)
   const fresh = new Set(newIds)
   return (
