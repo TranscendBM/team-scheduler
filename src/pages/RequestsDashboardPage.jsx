@@ -6,7 +6,10 @@ import { db } from '../firebase'
 import { statusMeta, ACTIVE_STATUSES } from '../utils/requestConstants'
 import { urgentInfo } from '../utils/requestUrgency'
 import { loadItems, loadScore, loadLevel, waitingCount, STAR_WEIGHT } from '../utils/designerLoad'
+import { ownersForProduct, isOwnerMe } from '../utils/productLineOwners'
+import { isLive, sortByLaunch, localTodayStr, stageMeta } from '../utils/newProducts'
 import RequestDetailModal from '../components/RequestDetailModal'
+import NewProductPipeline from '../components/NewProductPipeline'
 
 const DAY = 24 * 60 * 60 * 1000
 const BAR_COLORS = {
@@ -36,6 +39,8 @@ const LEVEL_BADGE = {
 export default function RequestsDashboardPage() {
   const [designersRaw, setDesigners] = useState([])
   const [requests, setRequests] = useState([])
+  const [newProducts, setNewProducts] = useState([])
+  const [ownerDocs, setOwnerDocs] = useState([]) // 產品線負責人：對應每位設計師負責的新品
   const [detail, setDetail] = useState(null)
   // 設計師顯示順序：跟「人員管理」的 ↑↓ 排序一致(不在清單內的排後面，依姓名)
   const { designerOrder } = usePeopleOrder()
@@ -46,7 +51,10 @@ export default function RequestsDashboardPage() {
       setDesigners(snap.docs.map(d => d.data()).filter(u => u.role === 'designer' && u.active !== false)))
     const u2 = onSnapshot(collection(db, 'requests'), snap =>
       setRequests(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
-    return () => { u1(); u2() }
+    // 新品上官網(各設計師負責的新品準備)：主管讀得到新品與產品線負責人
+    const u3 = onSnapshot(collection(db, 'newProducts'), snap => setNewProducts(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+    const u4 = onSnapshot(collection(db, 'productLineOwners'), snap => setOwnerDocs(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+    return () => { u1(); u2(); u3(); u4() }
   }, [])
 
   // 時間窗:今天往前 3 天 ~ 往後 25 天(共 4 週)
@@ -61,6 +69,11 @@ export default function RequestsDashboardPage() {
   for (let t = new Date(winStart); t <= winEnd; t = new Date(t.getTime() + 7 * DAY)) ticks.push(new Date(t))
 
   const activeReqs = requests.filter(r => ACTIVE_STATUSES.includes(r.status))
+
+  // 新品上官網：還沒上線的新品，依產品線負責人對到每位設計師(只當參考，不計入上面的 loading)
+  const activeNewProducts = sortByLaunch(newProducts.filter(p => !isLive(p)))
+  const newProductsOf = (d) => activeNewProducts.filter(p =>
+    ownersForProduct(p, ownerDocs).owners.some(o => isOwnerMe(o, { email: d.email, names: [d.displayName] })))
 
   function barsFor(email) {
     return activeReqs
@@ -108,6 +121,7 @@ export default function RequestsDashboardPage() {
           const stars = items.filter(r => r.important).length
           const waiting = waitingCount(requests, d.email)
           const lv = loadLevel(score)
+          const nps = newProductsOf(d)
           return (
             <div key={d.email} className="flex border-b border-gray-50 last:border-0">
               <div className="w-44 shrink-0 px-4 py-3">
@@ -116,6 +130,11 @@ export default function RequestsDashboardPage() {
                   {items.length === 0 ? '無任務' : `${items.length} 件${stars > 0 ? `（★${stars} 加乘）` : ''} · ${lv.label}`}
                 </span>
                 {waiting > 0 && <p className="text-note text-gray-400 mt-1">另有 {waiting} 件設計確認中(不計入)</p>}
+                {nps.length > 0 && (
+                  <p className="text-xs text-blue-700 mt-1" title={nps.map(p => `${p.model}(${stageMeta(p.stage).label})`).join(' / ')}>
+                    🆕 新品 {nps.length} 項
+                  </p>
+                )}
               </div>
               <div className="flex-1 relative py-2 pr-2 min-h-[52px]">
                 {/* 今天線 */}
@@ -143,6 +162,10 @@ export default function RequestsDashboardPage() {
         {designers.length === 0 && (
           <p className="text-sm text-gray-500 text-center py-10">尚無設計師,請先到使用者管理新增</p>
         )}
+      </div>
+
+      <div className="mt-6">
+        <NewProductPipeline products={activeNewProducts} today={localTodayStr()} limit={8} />
       </div>
 
       <RequestDetailModal r={detail} onClose={() => setDetail(null)} />
