@@ -605,11 +605,11 @@ function PersonCard({ person, assignedProjects, isManager, loginUser, modelUrl, 
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-3 min-w-0">
           {show3d ? (
-            // 有 3D 角色：卡片上直接顯示，可拖曳旋轉。模型進入畫面才開始載入(model-viewer loading=lazy)，右上角可放大
-            <div className="relative w-24 h-28 flex-shrink-0 rounded-xl bg-gradient-to-b from-indigo-50 to-white ring-1 ring-indigo-100">
+            // 有 3D 角色：卡片上直接顯示(沒有底色和框線)，可拖曳旋轉。模型進入畫面才開始載入(model-viewer loading=lazy)，右上角可放大
+            <div className="relative w-24 h-28 flex-shrink-0">
               <CompanionModel src={modelUrl} tone="info" onTap={noop} onError={failModel} label={`${person.name}的 3D 頭像`} />
               <button type="button" onClick={() => setEnlarge(true)} title="放大" aria-label={`放大${person.name}的 3D 頭像`}
-                className="absolute top-1 right-1 w-5 h-5 text-[11px] leading-none rounded bg-white/80 text-indigo-600 hover:bg-white shadow-sm">⤢</button>
+                className="absolute top-1 right-1 w-5 h-5 text-[11px] leading-none rounded-full bg-white/90 text-indigo-600 hover:bg-white shadow">⤢</button>
             </div>
           ) : (
             <div className={circle}>{person.name.charAt(0)}</div>

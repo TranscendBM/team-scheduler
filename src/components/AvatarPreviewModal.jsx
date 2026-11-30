@@ -21,7 +21,7 @@ export default function AvatarPreviewModal({ name, src, onClose }) {
           <p className="font-semibold text-gray-800">{name}</p>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-lg leading-none" aria-label="關閉">✕</button>
         </div>
-        <div className="h-72 rounded-xl bg-gray-50 flex items-center justify-center">
+        <div className="h-72 flex items-center justify-center">
           {failed ? (
             <p className="text-sm text-gray-500 px-4 text-center">模型載入失敗，請確認連結正確，且伺服器有允許本站讀取(CORS)</p>
           ) : (
