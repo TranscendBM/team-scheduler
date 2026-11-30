@@ -25,7 +25,6 @@ const NAV_ICONS = {
   'tradeshow-analysis': TrendingUp,
   'tradeshow-list': ClipboardList,
   'tradeshow-assignments': Users,
-  'tradeshow-gantt': BarChart3,
   'request/new': FilePlus2,
   'my-requests': FileText,
   requests: FolderOpen,

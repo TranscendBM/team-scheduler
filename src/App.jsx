@@ -29,7 +29,6 @@ import PermissionsPage from './pages/PermissionsPage'
 import TradeshowAnalysisPage from './pages/TradeshowAnalysisPage'
 import TradeshowListPage from './pages/TradeshowListPage'
 import TradeshowAssignmentsPage from './pages/TradeshowAssignmentsPage'
-import TradeshowGanttPage from './pages/TradeshowGanttPage'
 
 function ProtectedRoute({ children }) {
   const { user, unauthorized, loading } = useAuth()
@@ -99,7 +98,8 @@ export default function App() {
         <Route path="tradeshow-list" element={<PermRoute pageKey="tradeshow-list"><TradeshowListPage /></PermRoute>} />
         <Route path="tradeshow-targets" element={<Navigate to="/tradeshow-analysis" replace />} />
         <Route path="tradeshow-assignments" element={<PermRoute pageKey="tradeshow-assignments"><TradeshowAssignmentsPage /></PermRoute>} />
-        <Route path="tradeshow-gantt" element={<PermRoute pageKey="tradeshow-gantt"><TradeshowGanttPage /></PermRoute>} />
+        {/* 秀展甘特圖已移除；舊網址(書籤)導到展覽列表 */}
+        <Route path="tradeshow-gantt" element={<Navigate to="/tradeshow-list" replace />} />
         <Route path="projects/event" element={<PermRoute pageKey="projects-event"><EventsPage /></PermRoute>} />
         <Route path="projects/award" element={<PermRoute pageKey="projects-award"><AwardsPage /></PermRoute>} />
         <Route path="projects/design" element={<AnyPermRoute pageKeys={['projects-design', 'projects-rotation']}><DesignHubPage /></AnyPermRoute>} />

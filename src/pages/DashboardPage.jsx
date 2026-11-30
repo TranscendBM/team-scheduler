@@ -264,7 +264,7 @@ export default function DashboardPage() {
         <div className="bg-white rounded-xl border border-gray-200 p-5">
           <div className="flex items-center justify-between mb-3">
             <p className="text-sm font-semibold text-gray-700">📅 未來三個月即將開展</p>
-            <Link to="/tradeshow-gantt" className="text-xs text-blue-500 hover:underline">查看甘特圖 →</Link>
+            <Link to="/tradeshow-list" className="text-xs text-blue-500 hover:underline">查看展覽列表 →</Link>
           </div>
           {upcomingShows.length === 0 ? (
             <p className="text-sm text-gray-500 py-4 text-center">未來三個月沒有你負責的秀展</p>
