@@ -1,7 +1,7 @@
 // 儀表板「我的夥伴」的個人化訊息 —— 純函式，不碰 Firestore/React，方便單元測試。
 // 訊息由現有資料用規則產生(不呼叫 AI)：問候、我負責的秀展倒數、設計師/需求人的需求狀況、主管的全公司重點。
 // today 從外面傳入('YYYY-MM-DD')，測試才不用 mock 時間。
-import { daysBetween } from './tradeshowCountdown'
+import { daysBetween, tbdLabel } from './tradeshowCountdown'
 
 export function greeting(hour) {
   if (hour < 5) return '夜深了'
@@ -51,13 +51,17 @@ export function buildCompanionMessages({
     const day = daysBetween(p.startDate, today) + 1
     out.push({ tone: 'info', text: `「${p.name}」展期進行中，今天是第 ${day} 天，現場加油！` })
   }
-  const next = upcomingShows[0]
+  // 日期待定的秀展(起日只是該月 1 日)不能拿來算倒數，另外提醒
+  const next = upcomingShows.find(p => !p.dateTbd)
+  const tbd = upcomingShows.find(p => p.dateTbd)
   if (next) {
     const days = daysBetween(today, next.startDate)
     if (days === 0) out.push({ tone: 'warn', text: `「${next.name}」今天開展！` })
     else if (days <= 14) out.push({ tone: 'warn', text: `你負責的「${next.name}」還有 ${days} 天開展，進度都還順利嗎？` })
     else out.push({ tone: 'info', text: `下一場是「${next.name}」，還有 ${days} 天。` })
   }
+
+  if (tbd) out.push({ tone: 'info', text: `「${tbd.name}」的日期還在確認中(${tbdLabel(tbd)})。` })
 
   // 設計師：指派給我的需求
   if (role === 'designer') {

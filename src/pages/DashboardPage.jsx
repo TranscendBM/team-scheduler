@@ -6,7 +6,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { statusMeta } from '../utils/requestConstants'
 import { urgentInfo } from '../utils/requestUrgency'
 import { TYPE_COLORS, TYPE_LABELS } from '../utils/milestoneUtils'
-import { addDays, showCountdown } from '../utils/tradeshowCountdown'
+import { addDays, showCountdown, tbdLabel } from '../utils/tradeshowCountdown'
 import RequestDetailModal from '../components/RequestDetailModal'
 import CompanionCard from '../components/CompanionCard'
 import { buildCompanionMessages, avatarKey, avatarKeys } from '../utils/companionMessages'
@@ -112,7 +112,7 @@ export default function DashboardPage() {
     ? projects.filter(p => p.type === 'tradeshow' && (p.assignments || []).some(a => a.personId === me.id))
     : []
   const ongoingShows = myTradeshows
-    .filter(p => p.startDate && p.endDate && p.startDate <= today && p.endDate >= today)
+    .filter(p => !p.dateTbd && p.startDate && p.endDate && p.startDate <= today && p.endDate >= today) // 日期待定的不算「進行中」
     .sort((a, b) => a.startDate.localeCompare(b.startDate))
   const upcomingShows = myTradeshows
     .filter(p => p.startDate && p.startDate > today && p.startDate <= in90)
@@ -225,7 +225,7 @@ export default function DashboardPage() {
                     <p className="text-sm font-medium text-gray-800 truncate">{p.name}</p>
                     <p className="text-xs text-gray-500">{p.office || ''} {p.location || ''}</p>
                   </div>
-                  <span className="text-xs text-gray-500 whitespace-nowrap ml-2">{p.startDate}</span>
+                  <span className="text-xs text-gray-500 whitespace-nowrap ml-2">{tbdLabel(p) || p.startDate}</span>
                 </div>
               ))}
             </div>

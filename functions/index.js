@@ -1347,6 +1347,20 @@ export function parseSheetDateRange(raw, year) {
   return { startDate: start, endDate: end }
 }
 
+// Sheet 上日期還沒確定時會寫「11月待定」「7月待定」(只知道月份)。不能直接略過，否則這場提案通過的秀展
+// 永遠進不了網站。處理方式：起日放該月 1 日、迄日放該月最後一天(這樣「結束日期」判斷、月份分布圖都會把它
+// 算在那個月，整個月都還沒結束)，並標 dateTbd:true，畫面上顯示「11月待定」而不是假的日期。日期確定後
+// Sheet 改成正常的「月/日」，下次同步 dateTbd 會被寫回 false。
+export function parseTbdMonth(raw, year) {
+  const m = String(raw ?? '').trim().replace(/\s+/g, '').match(/^(\d{1,2})月(?:待定|未定|tbd|tbc)?$/i)
+  if (!m) return null
+  const month = parseInt(m[1], 10)
+  if (month < 1 || month > 12) return null
+  const pad = (n) => String(n).padStart(2, '0')
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  return { startDate: `${year}-${pad(month)}-01`, endDate: `${year}-${pad(month)}-${pad(lastDay)}`, dateTbd: true }
+}
+
 function parseMonthDay(mdStr, year) {
   const m = String(mdStr ?? '').match(/^(\d{1,2})\/(\d{1,2})$/)
   if (!m) return null
@@ -1385,7 +1399,8 @@ export function mapSheetRowToProject(cells, year) {
   ] = cells
   const name = cleanCell(rawName)
   if (!name) return null
-  const range = parseSheetDateRange(rawDate, year)
+  const exact = parseSheetDateRange(rawDate, year)
+  const range = exact || parseTbdMonth(rawDate, year)
   if (!range) return null
 
   const office = cleanCell(rawOffice)
@@ -1400,6 +1415,7 @@ export function mapSheetRowToProject(cells, year) {
     boothFormat: cleanCell(rawBoothFormat),
     boothDimensions: cleanCell(rawBoothDimensions),
     year,
+    dateTbd: !!range.dateTbd, // 「N月待定」才是 true；日期確定後這欄會被寫回 false
   }
   const status = cleanCell(rawStatus)
   if (status) data.status = status

@@ -9,6 +9,7 @@ import {
   parseCsv,
   looksLikeTradeshowHeader,
   parseSheetDateRange,
+  parseTbdMonth,
   mapSheetRowToProject,
 } from '../index.js'
 
@@ -133,6 +134,38 @@ test('mapSheetRowToProject：正常一列資料完整對應到 App 既有的 pro
 test('mapSheetRowToProject：沒有名稱的列回傳 null，不會產生沒有名字的秀展', () => {
   assert.equal(mapSheetRowToProject(['', '已結束', '1/11~1/13', 'US'], 2026), null)
   assert.equal(mapSheetRowToProject([undefined, '已結束', '1/11~1/13'], 2026), null)
+})
+
+test('parseTbdMonth：「11月待定」→ 該月 1 日到最後一天，標 dateTbd', () => {
+  assert.deepEqual(parseTbdMonth('11月待定', 2027), { startDate: '2027-11-01', endDate: '2027-11-30', dateTbd: true })
+  assert.deepEqual(parseTbdMonth('7月待定', 2027), { startDate: '2027-07-01', endDate: '2027-07-31', dateTbd: true })
+  assert.deepEqual(parseTbdMonth(' 2 月 待定 ', 2028), { startDate: '2028-02-01', endDate: '2028-02-29', dateTbd: true }) // 閏年
+  assert.deepEqual(parseTbdMonth('3月', 2027), { startDate: '2027-03-01', endDate: '2027-03-31', dateTbd: true })
+  assert.equal(parseTbdMonth('9月TBD', 2027).startDate, '2027-09-01')
+})
+
+test('parseTbdMonth：不是「N月待定」的格式一律回傳 null', () => {
+  assert.equal(parseTbdMonth('', 2027), null)
+  assert.equal(parseTbdMonth(undefined, 2027), null)
+  assert.equal(parseTbdMonth('待定', 2027), null)
+  assert.equal(parseTbdMonth('13月待定', 2027), null)
+  assert.equal(parseTbdMonth('0月待定', 2027), null)
+  assert.equal(parseTbdMonth('1/10-1/12', 2027), null)
+})
+
+test('mapSheetRowToProject：「11月待定」的列不再被跳過，標 dateTbd，其餘欄位照常對應(正式 Sheet 的 ROBOT WORLD 2027)', () => {
+  const data = mapSheetRowToProject(['ROBOT WORLD 2027', '提案通過', '11月待定', 'KR'], 2027)
+  assert.equal(data.name, 'ROBOT WORLD 2027')
+  assert.equal(data.office, 'KR')
+  assert.equal(data.status, '提案通過')
+  assert.equal(data.currency, 'KRW')
+  assert.equal(data.startDate, '2027-11-01')
+  assert.equal(data.endDate, '2027-11-30')
+  assert.equal(data.dateTbd, true)
+})
+
+test('mapSheetRowToProject：日期確定的列 dateTbd 明確寫 false(待定轉確定時才會把旗標清掉)', () => {
+  assert.equal(mapSheetRowToProject(['AIMEX 2027', '提案通過', '3/3-3/5', 'KR'], 2027).dateTbd, false)
 })
 
 test('mapSheetRowToProject：日期格式不合法的列回傳 null(例如表頭防呆失效時混進來的髒資料列)', () => {

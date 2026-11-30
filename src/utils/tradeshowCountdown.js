@@ -13,6 +13,11 @@ export function addDays(dateStr, days) {
   return d.toISOString().slice(0, 10)
 }
 
+// 日期還沒確定(Sheet 寫「11月待定」)的秀展顯示用文字：「11月待定」；日期已確定回傳空字串
+export function tbdLabel(p) {
+  return p?.dateTbd && p.startDate ? `${parseInt(p.startDate.slice(5, 7), 10)}月待定` : ''
+}
+
 export function daysBetween(fromStr, toStr) {
   const from = new Date(`${fromStr}T00:00:00Z`)
   const to = new Date(`${toStr}T00:00:00Z`)

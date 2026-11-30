@@ -77,3 +77,19 @@ describe('buildCompanionMessages', () => {
     expect(t).not.toContain('秀展')
   })
 })
+
+describe('日期待定的秀展', () => {
+  it('不拿「該月 1 日」算倒數，改成提醒日期還在確認；真正有日期的下一場照常倒數', () => {
+    const m = buildCompanionMessages({
+      role: 'planner', today: '2026-11-27',
+      upcomingShows: [
+        { name: 'ROBOT WORLD', startDate: '2027-01-01', endDate: '2027-01-31', dateTbd: true },
+        { name: 'AIMEX', startDate: '2027-01-20' },
+      ],
+    })
+    const t = m.map(x => x.text)
+    expect(t[0]).toContain('AIMEX')
+    expect(t.some(x => x.includes('ROBOT WORLD') && x.includes('1月待定'))).toBe(true)
+    expect(t.some(x => x.includes('ROBOT WORLD') && x.includes('天開展'))).toBe(false)
+  })
+})

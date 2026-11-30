@@ -7,6 +7,7 @@ import { useAuth } from '../contexts/AuthContext'
 import TradeshowEditModal from '../components/TradeshowEditModal'
 import { sortByOfficeOrder } from '../utils/officeCurrency'
 import { assignedPersonIds, hasAssignedPerson } from '../utils/tradeshowAssignments'
+import { tbdLabel } from '../utils/tradeshowCountdown'
 
 const fmtNum = (n) => (n || n === 0) ? Math.round(n).toLocaleString() : ''
 const fmtMoney = (n) => (n || n === 0) ? Math.round(n).toLocaleString() : ''
@@ -28,7 +29,7 @@ const STATUS_TAG_COLORS = {
 // 貼近原始 Excel「TS Attend」年度秀展追蹤表的欄位順序，方便直接核對資料
 const COLUMNS = [
   { key: 'status', label: '狀態', render: p => effectiveStatus(p) },
-  { key: 'date', label: '日期', render: p => p.startDate ? `${p.startDate.slice(5)}~${(p.endDate || '').slice(5)}` : '' },
+  { key: 'date', label: '日期', render: p => tbdLabel(p) || (p.startDate ? `${p.startDate.slice(5)}~${(p.endDate || '').slice(5)}` : '') },
   { key: 'office', label: 'Office', render: p => p.office || '' },
   { key: 'location', label: 'Location', render: p => p.location || '' },
   { key: 'showType', label: 'Show Type', render: p => p.showType || '' },
