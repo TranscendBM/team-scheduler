@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import AvatarPreviewModal from '../components/AvatarPreviewModal'
+import { avatarKeys } from '../utils/companionMessages'
+import { loadAvatarManifest, resolveGlbKey, EMPTY_MANIFEST } from '../utils/avatarManifest'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from 'firebase/firestore'
 import { httpsCallable } from 'firebase/functions'
 import { db, functions } from '../firebase'
@@ -20,6 +23,7 @@ export default function PeoplePage() {
   const { isManager, email: myEmail } = useAuth()
   const [people, setPeople] = useState([])
   const [users, setUsers] = useState([])
+  const [avatarManifest, setAvatarManifest] = useState(EMPTY_MANIFEST)
   const [projects, setProjects] = useState([])
 
   const [showModal, setShowModal] = useState(false)
@@ -57,6 +61,13 @@ export default function PeoplePage() {
     if (!companyEmail) return null
     const e = companyEmail.trim().toLowerCase()
     return users.find(u => (u.notifyEmail || '').trim().toLowerCase() === e) || null
+  }
+
+  // 3D 頭像：跟儀表板共用 public/avatars/manifest.json。用公司信箱、登入 Gmail、通知信箱的前綴去對
+  useEffect(() => { loadAvatarManifest().then(setAvatarManifest) }, [])
+  function glbKeyOf(person) {
+    const login = findLoginForPerson(person.email)
+    return resolveGlbKey(avatarKeys(person.email, login?.id, login?.notifyEmail), avatarManifest)
   }
 
   function getAssignedProjects(personId) {
@@ -245,7 +256,7 @@ export default function PeoplePage() {
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {designers.map(p => (
                 <PersonCard key={p.id} person={p} assignedProjects={getAssignedProjects(p.id)}
-                  isManager={isManager} loginUser={findLoginForPerson(p.email)} onEdit={openEdit} onDelete={setDeleteConfirm} />
+                  isManager={isManager} loginUser={findLoginForPerson(p.email)} glbKey={glbKeyOf(p)} avatarManifest={avatarManifest} onEdit={openEdit} onDelete={setDeleteConfirm} />
               ))}
             </div>
           )}
@@ -263,7 +274,7 @@ export default function PeoplePage() {
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {planners.map(p => (
                 <PersonCard key={p.id} person={p} assignedProjects={getAssignedProjects(p.id)}
-                  isManager={isManager} loginUser={findLoginForPerson(p.email)} onEdit={openEdit} onDelete={setDeleteConfirm} />
+                  isManager={isManager} loginUser={findLoginForPerson(p.email)} glbKey={glbKeyOf(p)} avatarManifest={avatarManifest} onEdit={openEdit} onDelete={setDeleteConfirm} />
               ))}
             </div>
           )}
@@ -526,14 +537,28 @@ export default function PeoplePage() {
   )
 }
 
-function PersonCard({ person, assignedProjects, isManager, loginUser, onEdit, onDelete }) {
+function PersonCard({ person, assignedProjects, isManager, loginUser, glbKey, avatarManifest, onEdit, onDelete }) {
+  const [preview, setPreview] = useState(false)
+  const [pngFailed, setPngFailed] = useState(false)
+  const circle = `w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold text-sm flex-shrink-0 ${person.role === 'designer' ? 'bg-purple-500' : 'bg-teal-500'}`
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-4 hover:shadow-sm transition-shadow">
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-3">
-          <div className={`w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold text-sm flex-shrink-0 ${person.role === 'designer' ? 'bg-purple-500' : 'bg-teal-500'}`}>
-            {person.name.charAt(0)}
-          </div>
+          {glbKey ? (
+            // 有 3D 角色：點頭像放大預覽(模型數 MB，列表上不載入)。有 /avatars/<檔名>.png 就當縮圖，沒有就用姓名首字
+            <button type="button" onClick={() => setPreview(true)} title="點開看 3D 頭像" aria-label={`${person.name}的 3D 頭像`}
+              className="relative flex-shrink-0 rounded-full ring-2 ring-indigo-300 hover:ring-indigo-500 transition-shadow">
+              {!pngFailed ? (
+                <img src={`/avatars/${glbKey}.png`} alt="" onError={() => setPngFailed(true)} className="w-10 h-10 rounded-full object-cover bg-indigo-50" />
+              ) : (
+                <span className={circle}>{person.name.charAt(0)}</span>
+              )}
+              <span className="absolute -bottom-1 -right-1 text-[9px] leading-none px-1 py-0.5 rounded bg-indigo-600 text-white font-bold">3D</span>
+            </button>
+          ) : (
+            <div className={circle}>{person.name.charAt(0)}</div>
+          )}
           <div>
             <p className="font-semibold text-gray-800">{person.name}</p>
             <p className="text-xs text-gray-500">{person.role === 'designer' ? '設計師' : 'Planner'}</p>
@@ -552,6 +577,7 @@ function PersonCard({ person, assignedProjects, isManager, loginUser, onEdit, on
 
       {isManager && (
         <div className="mt-3 pt-3 border-t border-gray-100 flex items-center flex-wrap gap-x-3 gap-y-1">
+          {!glbKey && <span className="text-xs text-gray-400">尚無 3D 頭像</span>}
           {loginUser ? (
             <>
               <span className={`text-xs px-2 py-0.5 rounded-full ${loginUser.active === false ? 'bg-gray-100 text-gray-500' : 'bg-green-100 text-green-700'}`}>
@@ -566,6 +592,8 @@ function PersonCard({ person, assignedProjects, isManager, loginUser, onEdit, on
           )}
         </div>
       )}
+
+      {preview && <AvatarPreviewModal name={person.name} glbKey={glbKey} manifest={avatarManifest} onClose={() => setPreview(false)} />}
 
       {assignedProjects.length > 0 && (
         <div className="mt-3 pt-3 border-t border-gray-100">
