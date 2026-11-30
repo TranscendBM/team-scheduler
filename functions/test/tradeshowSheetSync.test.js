@@ -11,6 +11,7 @@ import {
   parseSheetDateRange,
   parseTbdMonth,
   mapSheetRowToProject,
+  findSheetOrphans,
 } from '../index.js'
 
 test('parseCsv：一般欄位用逗號分隔，欄位內含逗號用引號包住不會被拆開', () => {
@@ -212,4 +213,25 @@ test('mapSheetRowToProject：跨年秀展(12月開始隔年1月結束)日期正�
   const data = mapSheetRowToProject(row, 2026)
   assert.equal(data.startDate, '2026-12-30')
   assert.equal(data.endDate, '2027-01-02')
+})
+
+test('findSheetOrphans：網站有、Sheet 沒有的場次被找出來(Sheet 改名後舊名稱那筆)；名稱完全相同的不算', () => {
+  const sheet = new Set(['CFMS 2027', 'CITE 2027'])
+  const docs = [
+    { id: 'a', name: 'CFMS 2027' },
+    { id: 'b', name: 'CITE 2027' },
+    { id: 'c', name: 'IOTE 2027' }, // Sheet 上已改名成別的
+  ]
+  assert.deepEqual(findSheetOrphans(docs, sheet).map(d => d.id), ['c'])
+})
+
+test('findSheetOrphans：名稱只差空白也算不同(跟同步比對的「名稱完全相同」一致，這種舊資料就是重複的那一筆)', () => {
+  const sheet = new Set(['CFMS 2027'])
+  assert.deepEqual(findSheetOrphans([{ id: 'a', name: 'CFMS 2027 ' }, { id: 'b', name: 'CFMS 2027' }], sheet).map(d => d.id), ['a'])
+})
+
+test('findSheetOrphans：沒資料、沒有名稱的文件不會噴錯也不會被當成孤兒', () => {
+  assert.deepEqual(findSheetOrphans(undefined, new Set(['x'])), [])
+  assert.deepEqual(findSheetOrphans([null, { id: 'z' }, { id: 'y', name: 5 }], new Set(['x'])), [])
+  assert.deepEqual(findSheetOrphans([{ id: 'a', name: 'X' }], new Set()), [{ id: 'a', name: 'X' }])
 })

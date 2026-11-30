@@ -317,6 +317,8 @@ export default function TradeshowAnalysisPage() {
     const rate = t ? Math.round((c / t) * 100) : 0
     return { office, target: t, count: c, rate }
   })
+  // 同步時標記的「網站有、Google Sheet 已經沒有」的秀展：仍計入已報名(不自動排除)，只在這裡提醒
+  const sheetMissingShows = yearShows.filter(p => p.sheetMissing)
   const officeTargetRows = goalRows.filter(r => r.target != null) // 複製用：只列有設目標的
 
   // 複製成表格，貼到 PPT／Word／Excel 時會自動變成原生表格（HTML 表格 + 純文字雙格式），
@@ -511,6 +513,13 @@ export default function TradeshowAnalysisPage() {
         <p className="text-xs text-gray-500 mb-4">
           達成率 = 該分公司當年度秀展場數 ÷ 目標場數；HQ(COMPUTEX 主辦單位)獨立於 TW。Planner 依「負責人與設計師管理」設定的地區對應顯示。
         </p>
+        {sheetMissingShows.length > 0 && (
+          <div className="rounded-lg bg-amber-50 px-3 py-2.5 text-sm text-amber-700 mb-4">
+            {year} 年有 {sheetMissingShows.length} 場秀展已經不在 Google Sheet 上，但仍被算進「已報名」，所以場次可能比 Sheet 多：
+            {sheetMissingShows.map(p => `${p.name}（${p.office || '未分公司'}）`).join('、')}。
+            請到「展覽列表」找標示「Sheet 已無」的那一列，確認後刪除(例如 Sheet 上改過名稱時，舊名稱那筆)。
+          </div>
+        )}
         {legacyTarget !== null && (
           <div className="rounded-lg bg-amber-50 px-3 py-2.5 text-sm text-amber-700 mb-4">
             {year} 年原本的目標是舊格式（未分公司，共 {legacyTarget} 場）。{isManager ? '請按「編輯年度目標」改成依分公司設定，儲存後會取代舊格式。' : '尚未依分公司設定。'}

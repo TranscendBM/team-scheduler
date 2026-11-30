@@ -1433,6 +1433,14 @@ export function mapSheetRowToProject(cells, year) {
   return data
 }
 
+// 「網站有、但 Sheet 已經沒有」的秀展：Sheet 上改了名稱、或整列刪掉後，網站上舊的那筆會一直留著
+// (同步只新增與更新、不刪除，避免誤刪還掛著負責人指派的資料)，結果「已報名場次」比 Sheet 多。
+// 這裡用跟同步一樣的比對方式(名稱完全相同)找出這些舊資料，同步時標上 sheetMissing，
+// 畫面上就能看到哪一場、請主管決定刪除或保留。純函式：docs 是該年度的秀展文件(含 id)，sheetNames 是 Sheet 該分頁的名稱集合。
+export function findSheetOrphans(docs, sheetNames) {
+  return (docs || []).filter((d) => d && typeof d.name === 'string' && !sheetNames.has(d.name))
+}
+
 // 每 30 分鐘同步一次 Google Sheet 的秀展清單(使用者說 Sheet 會一直更新，希望不用等太久)。
 // 每個分頁(年份)各自獨立處理，單一分頁失敗(讀取異常、表頭不符預期)只跳過那一頁，
 // 不會讓其他年份的同步跟著失敗。
@@ -1472,9 +1480,11 @@ export const syncTradeshowsFromSheet = onSchedule(
         continue
       }
 
+      const sheetNames = new Set() // 這個分頁(年份)在 Sheet 上的所有秀展名稱，用來找出網站上多出來的舊資料
       for (const cells of rows.slice(1)) {
         const data = mapSheetRowToProject(cells, year)
         if (!data) { skippedRows++; continue }
+        sheetNames.add(data.name)
         try {
           const existing = await db.collection('projects')
             .where('type', '==', 'tradeshow')
@@ -1497,6 +1507,28 @@ export const syncTradeshowsFromSheet = onSchedule(
           }
         } catch (e) {
           logger.error(`秀展同步寫入失敗：${data.name}`, e.message)
+        }
+      }
+
+      // 標記「網站有、Sheet 已經沒有」的舊資料(只標記、不刪除)。Sheet 這一頁一筆都沒解析出來(抓取異常、
+      // 表頭錯亂)時整段略過，避免把全部資料都誤標成已移除；Sheet 補回來之後下一輪會自動取消標記。
+      if (sheetNames.size > 0) {
+        try {
+          const snap = await db.collection('projects').where('type', '==', 'tradeshow').where('year', '==', year).get()
+          const yearDocs = snap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
+          const orphanIds = new Set(findSheetOrphans(yearDocs, sheetNames).map((d) => d.id))
+          for (const d of yearDocs) {
+            const isOrphan = orphanIds.has(d.id)
+            if (isOrphan !== !!d.sheetMissing) await d.ref.set({ sheetMissing: isOrphan }, { merge: true })
+          }
+          if (orphanIds.size > 0) {
+            logger.warn(`秀展：網站上有、但 Google Sheet「${tabName}」已經沒有的場次`, {
+              count: orphanIds.size,
+              shows: yearDocs.filter((d) => orphanIds.has(d.id)).map((d) => ({ id: d.id, name: d.name, office: d.office || '', source: d.source || '(手動建立)' })),
+            })
+          }
+        } catch (e) {
+          logger.error(`秀展「${tabName}」標記 Sheet 已移除的場次失敗`, e.message)
         }
       }
     }
