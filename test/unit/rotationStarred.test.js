@@ -78,9 +78,9 @@ describe('接下來 — 輪值與星號', () => {
     expect(r[0]).toMatchObject({ tag: '輪值', title: 'Transcend Info、IG', when: '本月', tone: 'now', link: '/projects/design?tab=rotation' })
     expect(r[1]).toMatchObject({ tag: '輪值', title: '工控 DM', when: '1 月', tone: 'normal' })
   })
-  it('標了星號的發稿，標題前面加 ★', () => {
+  it('標了星號的發稿，標題不顯示 ★(星號只有主管看得到)', () => {
     const r = buildUpNext({ today, assignedRequests: [{ id: 'r', projectName: '重要案', status: 'assigned', dueDate: '2026-12-05', important: true }, { id: 's', projectName: '一般案', status: 'assigned', dueDate: '2026-12-06' }] })
-    expect(r.map(x => x.title)).toEqual(['★ 重要案', '一般案'])
+    expect(r.map(x => x.title)).toEqual(['重要案', '一般案'])
   })
   it('沒有 rotation 參數時行為不變', () => {
     expect(buildUpNext({ today })).toEqual([])
