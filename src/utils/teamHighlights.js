@@ -5,9 +5,9 @@
 // 數量多，列出來會蓋掉真正的大案子)。範圍：還沒結束，而且從今天算起 horizonDays 天內開始(或已經在進行中)。
 // 日期待定的秀展(Sheet 寫「11月待定」，起日只是該月 1 日)照樣列出，但不算「進行中」。
 import { addDays } from './tradeshowCountdown'
+import { comparePeople } from './peopleOrder'
 
 export const BIG_PROJECT_TYPES = ['tradeshow', 'event', 'award', 'design', 'seasonal_kv']
-const ROLE_ORDER = { designer: 0, planner: 1 }
 
 function isOngoing(p, today) {
   return !p.dateTbd && !!p.startDate && !!p.endDate && p.startDate <= today && p.endDate >= today
@@ -22,12 +22,13 @@ export function isRelevantProject(p, today, horizonDays = 90) {
 }
 
 // → [{ person, items: [{ id, name, type, startDate, endDate, dateTbd, ongoing }], ongoingCount }]
-//   人員順序：設計師在前、Planner 在後，同角色依姓名；每個人的 items 進行中的排前面，再依開始日期
+//   人員順序：設計師在前、Planner 在後，同組依主管在人員管理設定的順序(沒設的依姓名)，見 utils/peopleOrder.js；
+//   每個人的 items 進行中的排前面，再依開始日期
 export function buildTeamHighlights({ people, projects, today, horizonDays = 90 }) {
   const relevant = (projects || []).filter(p => isRelevantProject(p, today, horizonDays))
   const members = (people || [])
     .filter(p => p && (p.role === 'designer' || p.role === 'planner'))
-    .sort((a, b) => (ROLE_ORDER[a.role] - ROLE_ORDER[b.role]) || String(a.name || '').localeCompare(String(b.name || '')))
+    .sort(comparePeople)
 
   return members.map(person => {
     const items = relevant

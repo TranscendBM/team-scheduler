@@ -4,7 +4,8 @@ import CompanionModel from '../components/CompanionModel'
 import { avatarKeys } from '../utils/companionMessages'
 import { normalizeAvatarUrl } from '../utils/avatarUrl'
 import { loadAvatarManifest, resolveGlbKey, glbUrl, personModelUrl, EMPTY_MANIFEST } from '../utils/avatarManifest'
-import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from 'firebase/firestore'
+import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, writeBatch } from 'firebase/firestore'
+import { sortPeople, reorderGroup } from '../utils/peopleOrder'
 import { httpsCallable } from 'firebase/functions'
 import { db, functions } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -237,8 +238,25 @@ export default function PeoplePage() {
     setDeleteManagerConfirm(null)
   }
 
-  const designers = people.filter(p => p.role === 'designer').sort((a, b) => a.name.localeCompare(b.name, 'zh-TW'))
-  const planners = people.filter(p => p.role === 'planner').sort((a, b) => a.name.localeCompare(b.name, 'zh-TW'))
+  // 順序：主管用 ↑↓ 調整(people.sortOrder)，沒設過的依姓名排在後面；同一組(設計師 / Planner)內移動
+  const designers = sortPeople(people.filter(p => p.role === 'designer'))
+  const planners = sortPeople(people.filter(p => p.role === 'planner'))
+  function orderProps(p) {
+    const group = p.role === 'designer' ? designers : planners
+    const i = group.findIndex(x => x.id === p.id)
+    return { canUp: i > 0, canDown: i >= 0 && i < group.length - 1, onMove: movePerson }
+  }
+  async function movePerson(p, dir) {
+    if (!isManager) return
+    const group = p.role === 'designer' ? designers : planners
+    const updates = reorderGroup(group, p.id, dir)
+    if (updates.length === 0) return
+    try {
+      const batch = writeBatch(db)
+      for (const u of updates) batch.update(doc(db, 'people', u.id), { sortOrder: u.sortOrder })
+      await batch.commit()
+    } catch (e) { alert('調整順序失敗：' + (e.code || e.message)) }
+  }
   const managerUsers = users.filter(u => u.role === 'manager').sort((a, b) => a.email.localeCompare(b.email))
   const requesterUsers = users.filter(u => u.role === 'requester').sort((a, b) => a.email.localeCompare(b.email))
 
@@ -344,7 +362,7 @@ export default function PeoplePage() {
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {designers.map(p => (
                 <PersonCard key={p.id} person={p} assignedProjects={getAssignedProjects(p.id)}
-                  isManager={isManager} loginUser={findLoginForPerson(p.email)} modelUrl={modelUrlOf(p)} onEdit={openEdit} onDelete={setDeleteConfirm} />
+                  isManager={isManager} loginUser={findLoginForPerson(p.email)} modelUrl={modelUrlOf(p)} {...orderProps(p)} onEdit={openEdit} onDelete={setDeleteConfirm} />
               ))}
             </div>
           )}
@@ -362,7 +380,7 @@ export default function PeoplePage() {
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {planners.map(p => (
                 <PersonCard key={p.id} person={p} assignedProjects={getAssignedProjects(p.id)}
-                  isManager={isManager} loginUser={findLoginForPerson(p.email)} modelUrl={modelUrlOf(p)} onEdit={openEdit} onDelete={setDeleteConfirm} />
+                  isManager={isManager} loginUser={findLoginForPerson(p.email)} modelUrl={modelUrlOf(p)} {...orderProps(p)} onEdit={openEdit} onDelete={setDeleteConfirm} />
               ))}
             </div>
           )}
@@ -617,7 +635,7 @@ export default function PeoplePage() {
   )
 }
 
-function PersonCard({ person, assignedProjects, isManager, loginUser, modelUrl, onEdit, onDelete }) {
+function PersonCard({ person, assignedProjects, isManager, loginUser, modelUrl, canUp, canDown, onMove, onEdit, onDelete }) {
   const [enlarge, setEnlarge] = useState(false)
   const [failedUrl, setFailedUrl] = useState('')
   const failModel = useCallback(() => setFailedUrl(modelUrl), [modelUrl])
@@ -647,7 +665,13 @@ function PersonCard({ person, assignedProjects, isManager, loginUser, modelUrl, 
           </div>
         </div>
         {isManager && (
-          <div className="flex gap-1 flex-shrink-0 whitespace-nowrap">
+          <div className="flex gap-1 flex-shrink-0 whitespace-nowrap items-start">
+            <span className="flex">
+              <button type="button" onClick={() => onMove(person, -1)} disabled={!canUp} title="往前排" aria-label={`${person.name}往前排`}
+                className="text-xs text-gray-500 hover:text-gray-800 hover:bg-gray-100 disabled:opacity-25 disabled:hover:bg-transparent p-1 rounded">↑</button>
+              <button type="button" onClick={() => onMove(person, 1)} disabled={!canDown} title="往後排" aria-label={`${person.name}往後排`}
+                className="text-xs text-gray-500 hover:text-gray-800 hover:bg-gray-100 disabled:opacity-25 disabled:hover:bg-transparent p-1 rounded">↓</button>
+            </span>
             <button onClick={() => onEdit(person)} className="text-xs text-blue-500 hover:text-blue-700 p-1 rounded hover:bg-blue-50">編輯</button>
             <button onClick={() => onDelete(person.id)} className="text-xs text-red-400 hover:text-red-600 p-1 rounded hover:bg-red-50">刪除</button>
           </div>
