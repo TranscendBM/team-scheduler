@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore'
 import { db } from '../firebase'
 import { loadAvatarManifest, EMPTY_MANIFEST } from './avatarManifest'
+import { NP_PLANNER_PATH } from './newProductPlanner'
 
 // 部門工作室與首頁小預覽共用的資料訂閱：人員、專案、休假、外出(團隊成員都讀得到)，
 // 主管另外多讀 users(用登入帳號對應 3D 頭像)——非主管讀不到 users，所以不訂閱，避免 permission-denied。
@@ -17,6 +18,7 @@ export function useStudioData({ enabled = true, isManager = false, detail = fals
   const [newProducts, setNewProducts] = useState([])
   const [ownerDocs, setOwnerDocs] = useState([])
   const [regionConfig, setRegionConfig] = useState(null)
+  const [npPlanner, setNpPlanner] = useState(null) // 新品上官網負責 Planner(settings/newProductPlanner)
   const [rotations, setRotations] = useState([])
   const [starredRequests, setStarredRequests] = useState([])
   const [manifest, setManifest] = useState(EMPTY_MANIFEST)
@@ -35,6 +37,7 @@ export function useStudioData({ enabled = true, isManager = false, detail = fals
       unsubs.push(onSnapshot(collection(db, 'newProducts'), s => setNewProducts(rows(s))))
       unsubs.push(onSnapshot(collection(db, 'productLineOwners'), s => setOwnerDocs(rows(s))))
       unsubs.push(onSnapshot(doc(db, 'settings', 'regionPlanners'), s => setRegionConfig(s.exists() ? s.data() : {})))
+      unsubs.push(onSnapshot(doc(db, ...NP_PLANNER_PATH), s => setNpPlanner(s.exists() ? s.data() : null)))
       unsubs.push(onSnapshot(collection(db, 'designRotations'), s => setRotations(rows(s))))
       if (isManager) {
         unsubs.push(onSnapshot(query(collection(db, 'requests'), where('important', '==', true)), s => setStarredRequests(rows(s))))
@@ -49,5 +52,5 @@ export function useStudioData({ enabled = true, isManager = false, detail = fals
     return () => { alive = false }
   }, [enabled])
 
-  return { people, projects, leaves, outings, users, manifest, newProducts, ownerDocs, regionConfig, rotations, starredRequests }
+  return { people, projects, leaves, outings, users, manifest, newProducts, ownerDocs, regionConfig, npPlanner, rotations, starredRequests }
 }

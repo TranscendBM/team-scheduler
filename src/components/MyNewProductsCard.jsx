@@ -14,13 +14,13 @@ function stageStyle(p) {
 
 // 設計師個人首頁「我負責的新品上官網」：依「產品線負責人」自動對應到我的新品(還沒上線的)，
 // 預計上線日近的在前；逾期紅、7 天內琥珀。資料來源是新品追蹤(newProducts)，不必另外填寫。
-export default function MyNewProductsCard({ items, today }) {
-  if (items.length === 0) return null
+export default function MyNewProductsCard({ items, today, title = '我負責的新品上官網', liveCount = 0 }) {
+  if (items.length === 0 && liveCount === 0) return null
   const shown = items.slice(0, MAX)
   return (
-    <section className="mb-6 rounded-[22px] bg-white p-5 ring-1 ring-black/5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]" style={{ fontFamily: FONT }} aria-label="我負責的新品上官網">
+    <section className="mb-6 rounded-[22px] bg-white p-5 ring-1 ring-black/5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]" style={{ fontFamily: FONT }} aria-label={title}>
       <div className="flex items-baseline justify-between mb-1">
-        <h2 className="text-base font-semibold text-[#1d1d1f]">我負責的新品上官網 <span className="text-xs font-normal" style={{ color: GRAY }}>{items.length} 項進行中</span></h2>
+        <h2 className="text-base font-semibold text-[#1d1d1f]">{title} <span className="text-xs font-normal" style={{ color: GRAY }}>{items.length} 項進行中{liveCount > 0 ? `・已上線 ${liveCount} 項` : ''}</span></h2>
         <Link to="/new-products" className="text-xs text-[#007AFF] hover:underline">查看全部 ›</Link>
       </div>
       <ul>

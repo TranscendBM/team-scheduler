@@ -5,6 +5,7 @@ import { buildTeamHighlights } from '../utils/teamHighlights'
 import { personModelUrl } from '../utils/avatarManifest'
 import { derivePresence, PRESENCE_STYLE } from '../utils/presence'
 import { deriveBadges } from '../utils/badges'
+import { isNewProductPlanner, plannerNewProducts } from '../utils/newProductPlanner'
 import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, memberRotation, memberStarredRequests } from '../utils/memberProfile'
 
 const GRAY = '#86868b'
@@ -13,7 +14,7 @@ const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "
 // 部門工作室(純顯示元件：資料由外面傳進來，方便測試與預覽)。
 // 每位組員一個站位：靜態縮圖(輕量)+ 名字 + 友善狀態氣泡；點選後才載入那一位的 3D 與詳細資料。
 // 只有設計師與 Planner 會出現(他部門申請人、沒有名冊資料的主管不在工作室裡)。
-export default function StudioView({ people, projects, leaves, outings, users = [], manifest, today, newProducts = [], ownerDocs = [], regionConfig = null, rotations = [], starredRequests = [] }) {
+export default function StudioView({ people, projects, leaves, outings, users = [], manifest, today, newProducts = [], ownerDocs = [], regionConfig = null, npPlanner = null, rotations = [], starredRequests = [] }) {
   const [selectedId, setSelectedId] = useState(null)
   const rows = useMemo(() => buildTeamHighlights({ people, projects, today }), [people, projects, today])
 
@@ -32,12 +33,16 @@ export default function StudioView({ people, projects, leaves, outings, users = 
     const loginEmail = loginOf(person)?.id || '' // 登入信箱只有主管讀得到；沒有就用名字對負責人資料
     const year = Number(String(today).slice(0, 4))
     const designer = person.role === 'designer'
+    const npAll = person.role === 'planner' && isNewProductPlanner(npPlanner, { email: loginEmail || person.email, names: [person.name] })
     return {
       today,
       contactEmail: person.email || '',
       schedule: upcomingSchedule({ personId: person.id, leaves, outings, today }),
       categories: designer ? ownedCategories(person, ownerDocs, { email: loginEmail }) : [],
-      newProducts: designer ? memberNewProducts(person, newProducts, ownerDocs, { email: loginEmail }) : [],
+      // 設計師=他負責分類的新品；被指定為「新品上官網負責 Planner」的人=全部新品(資料是他在維護)
+      newProducts: designer ? memberNewProducts(person, newProducts, ownerDocs, { email: loginEmail })
+        : (npAll ? plannerNewProducts(newProducts).active : []),
+      newProductsAll: npAll,
       regions: memberRegions(person, regionConfig, people, [year, year + 1]),
       // 設計輪值(本月起三個月)與主管標了星號的客製化需求(只有主管讀得到，非主管這裡是空的)
       rotation: designer ? memberRotation(person, rotations, { email: loginEmail, todayMonth: String(today).slice(0, 7) }) : [],

@@ -33,7 +33,7 @@ const Chip = ({ children }) => (
 // 新品上官網(設計師)、專案紀念章(全部，不顯示總數)。
 // 用 portal 掛在 body 底下，不受毛玻璃卡片的 backdrop-filter 影響。
 export default function MemberPanel({ person, items, modelUrl, presence, badges, extra = {}, onClose }) {
-  const { today, contactEmail, schedule = [], categories = [], newProducts = [], regions = [], rotation = [], starred = [] } = extra
+  const { today, contactEmail, schedule = [], categories = [], newProducts = [], regions = [], rotation = [], starred = [], newProductsAll = false } = extra
   const [failedUrl, setFailedUrl] = useState('')
   // 載入失敗時留一筆主控台紀錄(網址)，面板上也會直接說明原因，不再只是安靜地退回圓圈
   const failModel = useCallback(() => { console.warn('部門工作室：3D 角色載入失敗', modelUrl); setFailedUrl(modelUrl) }, [modelUrl])
@@ -179,8 +179,8 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
             </Section>
           )}
 
-          {isDesigner && newProducts.length > 0 && (
-            <Section title="新品上官網" hint="他負責的新品・進行中">
+          {newProducts.length > 0 && (
+            <Section title="新品上官網" hint={newProductsAll ? '全部新品(由他維護)・進行中' : '他負責的新品・進行中'}>
               <ul className="mt-2 border-t border-black/5">
                 {newProducts.slice(0, 12).map(p => {
                   const lst = launchStatus(p, today)

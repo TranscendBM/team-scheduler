@@ -13,6 +13,7 @@ import TeamHighlights from '../components/TeamHighlights'
 import UpNextCard from '../components/UpNextCard'
 import MyNewProductsCard from '../components/MyNewProductsCard'
 import { ownersForProduct, isOwnerMe } from '../utils/productLineOwners'
+import { NP_PLANNER_PATH, isNewProductPlanner, plannerNewProducts } from '../utils/newProductPlanner'
 import BadgeShelf from '../components/BadgeShelf'
 import { HomeStudioPreview } from '../components/StudioPreview'
 import { useCelebration } from '../components/Celebration'
@@ -64,6 +65,7 @@ export default function DashboardPage() {
   const [leaves, setLeaves] = useState([])
   const [newProducts, setNewProducts] = useState([])
   const [ownerDocs, setOwnerDocs] = useState([]) // 產品線負責人：設計師用來找「我負責的新品」
+  const [npPlannerCfg, setNpPlannerCfg] = useState(null) // 新品上官網負責 Planner(settings/newProductPlanner)
   const [rotations, setRotations] = useState([]) // 設計輪值：設計師的「接下來」要列出我本月、下月的輪值
 
   useEffect(() => {
@@ -84,13 +86,18 @@ export default function DashboardPage() {
   // 新品上官網進度：主管儀表板要看重點(進行中的數量、各階段分佈、快到期/逾期)；
   // 設計師要看「我負責的新品」(依產品線負責人對應)，所以也訂閱新品與產品線負責人。其他角色不訂閱
   useEffect(() => {
-    if (role !== 'manager' && role !== 'designer') return
+    if (role !== 'manager' && role !== 'designer' && role !== 'planner') return
     const unsub = onSnapshot(collection(db, 'newProducts'), snap => setNewProducts(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     let unsubOwners = () => {}
+    let unsubPlanner = () => {}
     if (role === 'designer') {
       unsubOwners = onSnapshot(collection(db, 'productLineOwners'), snap => setOwnerDocs(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     }
-    return () => { unsub(); unsubOwners() }
+    // Planner 要知道自己是不是「新品上官網負責 Planner」(是的話首頁列出全部新品)
+    if (role === 'planner') {
+      unsubPlanner = onSnapshot(doc(db, ...NP_PLANNER_PATH), snap => setNpPlannerCfg(snap.exists() ? snap.data() : null))
+    }
+    return () => { unsub(); unsubOwners(); unsubPlanner() }
   }, [role])
 
   // 設計輪值(每月 Transcend Info / IG / 工控 DM 由誰負責)：只有設計師的首頁需要
@@ -191,9 +198,12 @@ export default function DashboardPage() {
   const isTeamMember = role === 'designer' || role === 'planner'
   // 我負責的新品上官網：依「產品線負責人」對到我(登入信箱或名字)的、還沒上線的新品，預計上線日近的在前
   const myNames = [me?.name, myUser?.displayName, user?.displayName]
+  // 新品上官網負責 Planner(主管在「產品線負責設計師」頁指定)則看到全部新品，因為資料是他在維護
+  const isNpPlanner = role === 'planner' && isNewProductPlanner(npPlannerCfg, { email, names: myNames })
+  const npPlannerView = isNpPlanner ? plannerNewProducts(newProducts) : null
   const myNewProducts = role === 'designer'
     ? sortByLaunch(newProducts.filter(p => !isLive(p) && ownersForProduct(p, ownerDocs).owners.some(o => isOwnerMe(o, { email, names: myNames }))))
-    : []
+    : (npPlannerView ? npPlannerView.active : [])
   const myRotation = role === 'designer' ? memberRotation({ name: me?.name || user?.displayName }, rotations, { email, todayMonth: today.slice(0, 7), months: 2 }) : []
   const upNext = isTeamMember ? buildUpNext({ today, assignedRequests, ongoingShows, upcomingShows, myProjects, newProducts: myNewProducts, rotation: myRotation }) : []
   const meId = me?.id || ''
@@ -231,7 +241,11 @@ export default function DashboardPage() {
 
       {/* 接下來 / 專案紀念章 / 部門工作室預覽(組員專屬；他部門申請人與主管不顯示接下來與預覽) */}
       {isTeamMember && <UpNextCard items={upNext} />}
-      {role === 'designer' && <MyNewProductsCard items={myNewProducts} today={today} />}
+      {(role === 'designer' || isNpPlanner) && (
+        <MyNewProductsCard items={myNewProducts} today={today}
+          title={isNpPlanner ? '新品上官網(全部)' : '我負責的新品上官網'}
+          liveCount={npPlannerView ? npPlannerView.liveCount : 0} />
+      )}
       {me && role !== 'requester' && (
         <div className="mb-6 rounded-[22px] bg-white p-5 ring-1 ring-black/5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
           <BadgeShelf badges={myBadges} newIds={newBadgeIds} />

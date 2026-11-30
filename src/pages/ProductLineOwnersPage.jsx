@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { sortByNameOrder } from '../utils/peopleOrder'
-import { collection, onSnapshot, doc, writeBatch, serverTimestamp } from 'firebase/firestore'
+import { NP_PLANNER_PATH, hasNewProductPlanner, plannerConfigOf } from '../utils/newProductPlanner'
+import { collection, onSnapshot, doc, writeBatch, setDoc, serverTimestamp } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
 import CountBadge from '../components/CountBadge'
@@ -109,11 +110,13 @@ export default function ProductLineOwnersPage() {
   const { isManager, email: myEmail, user } = useAuth()
   const canEdit = isManager
   const myName = user?.displayName || myEmail || ''
-  const { designerOrder } = usePeopleOrder() // 設計師順序：跟「人員管理」的 ↑↓ 排序一致
+  const { designerOrder, plannerOrder } = usePeopleOrder() // 設計師、Planner 順序：跟「人員管理」的 ↑↓ 排序一致
 
   const [docs, setDocs] = useState([])
   const [history, setHistory] = useState([])
   const [users, setUsers] = useState([])
+  const [npPlanner, setNpPlanner] = useState(null) // settings/newProductPlanner：新品上官網負責 Planner
+  const [plannerSaving, setPlannerSaving] = useState(false)
   const [view, setView] = useState('line') // 'line' | 'designer'
   const [lineFilter, setLineFilter] = useState('all')
   const [designerFilter, setDesignerFilter] = useState('all')
@@ -135,7 +138,8 @@ export default function ProductLineOwnersPage() {
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'productLineOwners'), snap => setDocs(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     const u2 = onSnapshot(collection(db, 'productLineOwnerHistory'), snap => setHistory(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
-    return () => { u1(); u2() }
+    const u3 = onSnapshot(doc(db, ...NP_PLANNER_PATH), snap => setNpPlanner(snap.exists() ? snap.data() : null))
+    return () => { u1(); u2(); u3() }
   }, [])
 
   // users 整表只有 manager 讀得到(安全規則)；非 manager 不訂閱，設計師名單就由資料列上的負責人推出
@@ -148,6 +152,29 @@ export default function ProductLineOwnersPage() {
   const designers = useMemo(() => sortByNameOrder(users
     .filter(u => u.role === 'designer' && u.active !== false)
     .map(u => ({ email: u.id, name: u.displayName || u.id })), d => d.name, designerOrder), [users, designerOrder])
+
+  // 可選的 Planner(來自登入帳號，只有主管讀得到)；目前設定的人就算不在名單內(帳號停用)也留在選項裡
+  const planners = useMemo(() => {
+    const list = sortByNameOrder(users
+      .filter(u => u.role === 'planner' && u.active !== false)
+      .map(u => ({ email: u.id, name: u.displayName || u.id })), p => p.name, plannerOrder)
+    if (hasNewProductPlanner(npPlanner) && !list.some(p => ownerKey(p) === ownerKey(npPlanner))) list.push({ email: npPlanner.email || '', name: npPlanner.name || npPlanner.email })
+    return list
+  }, [users, npPlanner, plannerOrder])
+
+  async function saveNpPlanner(key) {
+    setActionError(''); setNotice('')
+    const person = planners.find(p => ownerKey(p) === key) || null
+    setPlannerSaving(true)
+    try {
+      await setDoc(doc(db, ...NP_PLANNER_PATH), { ...plannerConfigOf(person), updatedAt: serverTimestamp(), updatedBy: myEmail || '' })
+      setNotice(person ? `已指定 ${person.name} 為新品上官網負責 Planner` : '已清除新品上官網負責 Planner')
+    } catch (e) {
+      setActionError(`儲存失敗：${e.message}`)
+    } finally {
+      setPlannerSaving(false)
+    }
+  }
 
   const model = useMemo(() => buildModel(docs), [docs])
   const { stats } = model
@@ -355,6 +382,23 @@ export default function ProductLineOwnersPage() {
 
       <div className="flex-1 overflow-auto p-6">
         <div>
+          <div className="mb-5 rounded-xl border border-gray-200 bg-white px-5 py-4 flex items-center gap-4 flex-wrap">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-gray-800">新品上官網負責 Planner</p>
+              <p className="text-xs text-gray-500 mt-0.5">負責維護新品資料(文案、進度、上線)的人。他的首頁與工作室面板會列出全部新品(不限分類)；換人時在這裡改就好。</p>
+            </div>
+            {canEdit ? (
+              <select value={hasNewProductPlanner(npPlanner) ? ownerKey(npPlanner) : ''} disabled={plannerSaving}
+                onChange={e => saveNpPlanner(e.target.value)}
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 min-w-[180px]">
+                <option value="">未指定</option>
+                {planners.map(p => <option key={ownerKey(p)} value={ownerKey(p)}>{p.name}</option>)}
+              </select>
+            ) : (
+              <span className="text-sm font-medium text-gray-700">{hasNewProductPlanner(npPlanner) ? (npPlanner.name || npPlanner.email) : '尚未指定'}</span>
+            )}
+          </div>
+
           {canEdit && docs.length === 0 && (
             <div className="mb-5 rounded-xl border border-blue-200 bg-blue-50 px-5 py-4">
               <p className="text-sm font-medium text-blue-800">還沒有任何資料</p>
