@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import AvatarPreviewModal from '../components/AvatarPreviewModal'
+import CompanionModel from '../components/CompanionModel'
 import { avatarKeys } from '../utils/companionMessages'
-import { loadAvatarManifest, resolveGlbKey, EMPTY_MANIFEST } from '../utils/avatarManifest'
+import { loadAvatarManifest, resolveGlbKey, glbUrl, EMPTY_MANIFEST } from '../utils/avatarManifest'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from 'firebase/firestore'
 import { httpsCallable } from 'firebase/functions'
 import { db, functions } from '../firebase'
@@ -538,37 +539,36 @@ export default function PeoplePage() {
 }
 
 function PersonCard({ person, assignedProjects, isManager, loginUser, glbKey, avatarManifest, onEdit, onDelete }) {
-  const [preview, setPreview] = useState(false)
-  const [pngFailed, setPngFailed] = useState(false)
+  const [enlarge, setEnlarge] = useState(false)
+  const [modelFailed, setModelFailed] = useState(false)
+  const failModel = useCallback(() => setModelFailed(true), [])
+  const noop = useCallback(() => {}, [])
+  const show3d = !!glbKey && !modelFailed
   const circle = `w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold text-sm flex-shrink-0 ${person.role === 'designer' ? 'bg-purple-500' : 'bg-teal-500'}`
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-4 hover:shadow-sm transition-shadow">
-      <div className="flex items-start justify-between">
-        <div className="flex items-center gap-3">
-          {glbKey ? (
-            // 有 3D 角色：點頭像放大預覽(模型數 MB，列表上不載入)。有 /avatars/<檔名>.png 就當縮圖，沒有就用姓名首字
-            <button type="button" onClick={() => setPreview(true)} title="點開看 3D 頭像" aria-label={`${person.name}的 3D 頭像`}
-              className="relative flex-shrink-0 rounded-full ring-2 ring-indigo-300 hover:ring-indigo-500 transition-shadow">
-              {!pngFailed ? (
-                <img src={`/avatars/${glbKey}.png`} alt="" onError={() => setPngFailed(true)} className="w-10 h-10 rounded-full object-cover bg-indigo-50" />
-              ) : (
-                <span className={circle}>{person.name.charAt(0)}</span>
-              )}
-              <span className="absolute -bottom-1 -right-1 text-[9px] leading-none px-1 py-0.5 rounded bg-indigo-600 text-white font-bold">3D</span>
-            </button>
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-3 min-w-0">
+          {show3d ? (
+            // 有 3D 角色：卡片上直接顯示，可拖曳旋轉。模型進入畫面才開始載入(model-viewer loading=lazy)，右上角可放大
+            <div className="relative w-24 h-28 flex-shrink-0 rounded-xl bg-gradient-to-b from-indigo-50 to-white ring-1 ring-indigo-100">
+              <CompanionModel src={glbUrl(glbKey, avatarManifest)} tone="info" onTap={noop} onError={failModel} label={`${person.name}的 3D 頭像`} />
+              <button type="button" onClick={() => setEnlarge(true)} title="放大" aria-label={`放大${person.name}的 3D 頭像`}
+                className="absolute top-1 right-1 w-5 h-5 text-[11px] leading-none rounded bg-white/80 text-indigo-600 hover:bg-white shadow-sm">⤢</button>
+            </div>
           ) : (
             <div className={circle}>{person.name.charAt(0)}</div>
           )}
-          <div>
+          <div className="min-w-0">
             <p className="font-semibold text-gray-800">{person.name}</p>
             <p className="text-xs text-gray-500">{person.role === 'designer' ? '設計師' : 'Planner'}</p>
             {person.email && (
-              <p className="text-xs text-gray-500 truncate max-w-[140px]">{person.email}</p>
+              <p className="text-xs text-gray-500 truncate">{person.email}</p>
             )}
           </div>
         </div>
         {isManager && (
-          <div className="flex gap-1">
+          <div className="flex gap-1 flex-shrink-0 whitespace-nowrap">
             <button onClick={() => onEdit(person)} className="text-xs text-blue-500 hover:text-blue-700 p-1 rounded hover:bg-blue-50">編輯</button>
             <button onClick={() => onDelete(person.id)} className="text-xs text-red-400 hover:text-red-600 p-1 rounded hover:bg-red-50">刪除</button>
           </div>
@@ -593,7 +593,7 @@ function PersonCard({ person, assignedProjects, isManager, loginUser, glbKey, av
         </div>
       )}
 
-      {preview && <AvatarPreviewModal name={person.name} glbKey={glbKey} manifest={avatarManifest} onClose={() => setPreview(false)} />}
+      {enlarge && <AvatarPreviewModal name={person.name} glbKey={glbKey} manifest={avatarManifest} onClose={() => setEnlarge(false)} />}
 
       {assignedProjects.length > 0 && (
         <div className="mt-3 pt-3 border-t border-gray-100">
