@@ -2,6 +2,7 @@
 // 純函式。逾期的定義跟總表、逾期提醒信一致(overdueDays：只看已發稿與設計中，交期隔天才算逾期)。
 import { daysBetween, addDays } from './tradeshowCountdown'
 import { overdueDays, OVERDUE_WATCH_STATUSES } from './requestActions'
+import { launchStatus, normalizeStage, stageMeta } from './newProducts'
 
 const BIG_TYPES = ['event', 'award', 'design', 'seasonal_kv']
 const TYPE_NAME = { tradeshow: '秀展', event: '活動', award: '報獎', design: '設計', seasonal_kv: '設計' }
@@ -15,7 +16,7 @@ function dayLabel(date, today) {
 }
 
 // → [{ key, tag, title, when, tone: 'overdue' | 'now' | 'soon' | 'normal', link }]
-export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], upcomingShows = [], myProjects = [], horizonDays = 30, limit = 6 }) {
+export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], upcomingShows = [], myProjects = [], newProducts = [], horizonDays = 30, limit = 6 }) {
   const horizon = addDays(today, horizonDays)
   const rows = []
 
@@ -49,6 +50,21 @@ export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], u
       key: `proj-${p.id}`, tag: TYPE_NAME[p.type] || '專案', title: p.name,
       sort: ongoing ? '0000' : start, when: ongoing ? '進行中' : dayLabel(start, today),
       tone: ongoing ? 'now' : daysBetween(today, start) <= 7 ? 'soon' : 'normal', link: LINK[p.type] || LINK.event,
+    })
+  }
+
+  // 我負責的新品上官網：已進到設計階段(設計中、設計確認)的，或預計上線日逾期/快到了的，才放進來；
+  // 還在收通知、準備文案的先不佔位置(完整清單在首頁的「我負責的新品上官網」)
+  for (const p of newProducts) {
+    const st = launchStatus(p, today)
+    const stage = normalizeStage(p.stage)
+    const inDesign = stage === 'design' || stage === 'design_confirm'
+    const urgent = st && (st.tone === 'overdue' || st.tone === 'soon')
+    if (!inDesign && !urgent) continue
+    rows.push({
+      key: `np-${p.id}`, tag: '新品', title: p.model || '(未填型號)', sort: p.launchDate || '9999-12-31',
+      when: st?.tone === 'overdue' ? `逾期 ${st.days} 天` : st?.tone === 'soon' ? (st.days === 0 ? '今天上線' : `${st.days} 天後上線`) : stageMeta(p.stage).label,
+      tone: st?.tone === 'overdue' ? 'overdue' : st?.tone === 'soon' ? 'soon' : 'now', link: '/new-products',
     })
   }
 

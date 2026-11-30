@@ -142,6 +142,57 @@ export function summarizeByDesigner(docs, designerNames = []) {
   return [...map.entries()].map(([name, rows]) => ({ name, rows }))
 }
 
+// ── 新品 → 負責設計師 ─────────────────────────────────────────────
+// 新品只有「產品線 + 分類」(選填子分類)，負責設計師從「產品線負責人」資料自動對應，不用重填、換人也會跟著變：
+//  1. 新品有填子分類，且該子分類有負責人 → 用那一列
+//  2. 沒有子分類，但整個分類有一列負責人 → 用整類那一列
+//  3. 都沒有 → 取該分類底下所有列的負責人合併；若各列的負責人不一樣就標 ambiguous(請編輯新品選子分類)
+// 狀態是「預計刪除」的列不算(那些是準備下架的舊項目)。
+const dedupeOwners = (owners) => {
+  const m = new Map()
+  for (const o of owners || []) { const k = ownerKey(o); if (k && !m.has(k)) m.set(k, o) }
+  return [...m.values()]
+}
+const ownerSetKey = (owners) => dedupeOwners(owners).map(ownerKey).sort().join('|')
+const liveRows = (docs, line, category) => (docs || []).filter(d => d.line === line && d.category === category && d.status !== 'to_remove')
+
+// → { owners: [{email,name}], ambiguous, source: 'sub' | 'category' | 'union' | 'none' }
+export function ownersForProduct(product, docs) {
+  const rows = liveRows(docs, product?.line, product?.category)
+  if (rows.length === 0) return { owners: [], ambiguous: false, source: 'none' }
+  const exact = product?.sub ? rows.find(d => d.sub === product.sub) : null
+  if (exact) return { owners: dedupeOwners(exact.owners), ambiguous: false, source: 'sub' }
+  const whole = rows.find(d => !d.sub)
+  if (whole) return { owners: dedupeOwners(whole.owners), ambiguous: false, source: 'category' }
+  const distinct = new Set(rows.map(d => ownerSetKey(d.owners)))
+  return { owners: dedupeOwners(rows.flatMap(d => d.owners || [])), ambiguous: distinct.size > 1, source: 'union' }
+}
+
+// 新品表單的「子分類」選項：只有「該分類底下各列的負責人不同」才需要讓使用者選(needed)
+// → { choices: [{ sub, label, owners }], needed }
+export function subChoicesFor(line, category, docs) {
+  const rows = liveRows(docs, line, category)
+  const subRows = rows.filter(d => d.sub)
+  const choices = subRows.map(d => ({ sub: d.sub, label: subLabelOf(d), owners: dedupeOwners(d.owners) }))
+  const whole = rows.find(d => !d.sub)
+  const needed = !whole && new Set(subRows.map(d => ownerSetKey(d.owners))).size > 1
+  return { choices, needed }
+}
+
+// 這位負責人是不是「我」：登入信箱相同，或名字相同(負責人資料只有名字、沒有信箱時用；整個英文單字相同才算，
+// 例如「Tingwei Chen」對得到「Tingwei」，但「Yunatsao」對不到「Yuna」)
+export function isOwnerMe(owner, { email, names } = {}) {
+  const low = (s) => String(s || '').trim().toLowerCase()
+  if (owner?.email && email && low(owner.email) === low(email)) return true
+  const n = low(owner?.name)
+  if (!n) return false
+  const words = (s) => low(s).split(/\s+/).filter(Boolean)
+  return (names || []).some(x => {
+    const m = low(x)
+    return !!m && (m === n || words(m).includes(n) || words(n).includes(m))
+  })
+}
+
 export function validateRow(form) {
   if (!form.line || !lineMeta(form.line)) return '請選擇產品線'
   if (!form.category || !categoryMeta(form.line, form.category)) return '請選擇分類'

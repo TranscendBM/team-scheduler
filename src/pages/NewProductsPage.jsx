@@ -7,8 +7,10 @@ import {
   PRODUCT_LINES, STAGES, LIVE_STAGE, lineMeta, categoryMeta, categoryUrl,
   localTodayStr, stageIndex, normalizeStage, isLive, launchStatus, sortByLaunch, countByCategory, validateProduct,
 } from '../utils/newProducts'
+import { ownersForProduct, subChoicesFor } from '../utils/productLineOwners'
 
-const emptyForm = { line: '', category: '', model: '', launchDate: '', note: '' }
+// sub：選填的子分類(用來對應到「產品線負責人」裡的單一設計師，見 utils/productLineOwners.js ownersForProduct)
+const emptyForm = { line: '', category: '', sub: '', model: '', launchDate: '', note: '' }
 
 // 預計上線日旁的倒數標籤：逾期紅、7 天內琥珀、其餘不標
 function LaunchBadge({ status }) {
@@ -34,6 +36,7 @@ export default function NewProductsPage() {
   const canEdit = isManager || isPlanner
   const [today] = useState(localTodayStr)
   const [products, setProducts] = useState([])
+  const [ownerDocs, setOwnerDocs] = useState([]) // 產品線負責人：新品的負責設計師從這裡自動對應
   const [lineFilter, setLineFilter] = useState('all')
   const [catFilter, setCatFilter] = useState('all')
   const [showModal, setShowModal] = useState(false)
@@ -48,7 +51,9 @@ export default function NewProductsPage() {
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'newProducts'), snap =>
       setProducts(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
-    return unsub
+    const unsubOwners = onSnapshot(collection(db, 'productLineOwners'), snap =>
+      setOwnerDocs(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+    return () => { unsub(); unsubOwners() }
   }, [])
 
   function openCreate() {
@@ -64,7 +69,7 @@ export default function NewProductsPage() {
   }
   function openEdit(p) {
     setEditProduct(p)
-    setForm({ line: p.line, category: p.category, model: p.model || '', launchDate: p.launchDate || '', note: p.note || '' })
+    setForm({ line: p.line, category: p.category, sub: p.sub || '', model: p.model || '', launchDate: p.launchDate || '', note: p.note || '' })
     setSaveError('')
     setShowModal(true)
   }
@@ -82,6 +87,7 @@ export default function NewProductsPage() {
     const base = {
       line: form.line,
       category: form.category,
+      sub: form.sub || '',
       model,
       launchDate: form.launchDate,
       note: form.note.trim(),
@@ -131,11 +137,13 @@ export default function NewProductsPage() {
   function selectLine(key) { setLineFilter(key); setCatFilter('all') }
 
   const formLine = lineMeta(form.line)
+  const subInfo = form.line && form.category ? subChoicesFor(form.line, form.category, ownerDocs) : { choices: [], needed: false }
 
   function ProductCard({ p }) {
     const cat = categoryMeta(p.line, p.category)
     const status = launchStatus(p, today)
     const cur = stageIndex(p.stage)
+    const ownerInfo = ownersForProduct(p, ownerDocs)
     return (
       <div className={`bg-white rounded-xl border shadow-sm px-5 py-4 ${status?.tone === 'overdue' ? 'border-red-200 bg-red-50/40' : 'border-gray-200'}`}>
         <div className="flex items-start justify-between gap-3">
@@ -146,6 +154,18 @@ export default function NewProductsPage() {
               {cat && (
                 <a href={categoryUrl(p.line, p.category)} target="_blank" rel="noreferrer"
                   className="ml-1.5 text-blue-500 hover:underline">官網分類頁 ↗</a>
+              )}
+            </p>
+            {/* 負責設計師：依「產品線負責人」自動對應，換人會跟著變；對到的設計師會在自己的首頁看到這個新品 */}
+            <p className="text-xs mt-1.5 flex items-center gap-1.5 flex-wrap">
+              <span className="text-gray-500">負責設計師</span>
+              {ownerInfo.owners.length === 0 ? (
+                <span className="text-red-500">尚無負責人(請主管到「產品線負責人」指派)</span>
+              ) : ownerInfo.owners.map(o => (
+                <span key={(o.email || o.name)} className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100">{o.name}</span>
+              ))}
+              {ownerInfo.ambiguous && !p.sub && (
+                <span className="text-amber-600">這個分類由多位設計師負責{canEdit ? '，編輯新品選子分類即可對應到單一設計師' : '，尚未指定子分類'}</span>
               )}
             </p>
           </div>
@@ -304,7 +324,7 @@ export default function NewProductsPage() {
                 <div className="flex gap-2 flex-wrap">
                   {PRODUCT_LINES.map(l => (
                     <button key={l.key} type="button"
-                      onClick={() => setForm(f => ({ ...f, line: l.key, category: f.line === l.key ? f.category : '' }))}
+                      onClick={() => setForm(f => ({ ...f, line: l.key, category: f.line === l.key ? f.category : '', sub: f.line === l.key ? f.sub : '' }))}
                       className={pillClass(form.line === l.key)}>
                       {l.label}
                     </button>
@@ -317,12 +337,32 @@ export default function NewProductsPage() {
                   <label className="block text-sm font-medium text-gray-700 mb-1.5">分類 *</label>
                   <div className="flex gap-2 flex-wrap">
                     {formLine.categories.map(c => (
-                      <button key={c.key} type="button" onClick={() => setForm(f => ({ ...f, category: c.key }))}
+                      <button key={c.key} type="button" onClick={() => setForm(f => ({ ...f, category: c.key, sub: f.category === c.key ? f.sub : '' }))}
                         className={`text-xs px-2.5 py-1.5 rounded-full border transition-colors ${form.category === c.key ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
                         {c.label}
                       </button>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* 子分類(選填)：只有「這個分類底下各子分類由不同設計師負責」才需要選，選了就能對到單一負責設計師 */}
+              {subInfo.needed && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1.5">子分類（選填，用來對應負責設計師）</label>
+                  <div className="flex gap-2 flex-wrap">
+                    <button type="button" onClick={() => setForm(f => ({ ...f, sub: '' }))}
+                      className={`text-xs px-2.5 py-1.5 rounded-full border transition-colors ${!form.sub ? 'bg-gray-700 text-white border-gray-700' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
+                      不指定
+                    </button>
+                    {subInfo.choices.map(c => (
+                      <button key={c.sub} type="button" onClick={() => setForm(f => ({ ...f, sub: c.sub }))}
+                        className={`text-xs px-2.5 py-1.5 rounded-full border transition-colors ${form.sub === c.sub ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
+                        {c.label}・{c.owners.map(o => o.name).join('、') || '未指派'}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-gray-500 mt-1">這個分類的子分類由不同設計師負責；不指定的話，會同時對應到所有相關設計師</p>
                 </div>
               )}
 

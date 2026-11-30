@@ -11,6 +11,8 @@ import RequestDetailModal from '../components/RequestDetailModal'
 import CompanionCard from '../components/CompanionCard'
 import TeamHighlights from '../components/TeamHighlights'
 import UpNextCard from '../components/UpNextCard'
+import MyNewProductsCard from '../components/MyNewProductsCard'
+import { ownersForProduct, isOwnerMe } from '../utils/productLineOwners'
 import BadgeShelf from '../components/BadgeShelf'
 import { HomeStudioPreview } from '../components/StudioPreview'
 import { useCelebration } from '../components/Celebration'
@@ -60,6 +62,7 @@ export default function DashboardPage() {
   const [myUser, setMyUser] = useState(null)
   const [leaves, setLeaves] = useState([])
   const [newProducts, setNewProducts] = useState([])
+  const [ownerDocs, setOwnerDocs] = useState([]) // 產品線負責人：設計師用來找「我負責的新品」
 
   useEffect(() => {
     // 他部門申請人讀不到人員與專案(規則直接擋下，團隊內部資料不開放)，也用不到，不訂閱
@@ -76,11 +79,16 @@ export default function DashboardPage() {
     return unsub
   }, [role])
 
-  // 新品上官網進度：主管儀表板要看重點(進行中的數量、各階段分佈、快到期/逾期)，其他角色不訂閱
+  // 新品上官網進度：主管儀表板要看重點(進行中的數量、各階段分佈、快到期/逾期)；
+  // 設計師要看「我負責的新品」(依產品線負責人對應)，所以也訂閱新品與產品線負責人。其他角色不訂閱
   useEffect(() => {
-    if (role !== 'manager') return
+    if (role !== 'manager' && role !== 'designer') return
     const unsub = onSnapshot(collection(db, 'newProducts'), snap => setNewProducts(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
-    return unsub
+    let unsubOwners = () => {}
+    if (role === 'designer') {
+      unsubOwners = onSnapshot(collection(db, 'productLineOwners'), snap => setOwnerDocs(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+    }
+    return () => { unsub(); unsubOwners() }
   }, [role])
 
   // people.email 存的是公司信箱，登入用的是 Gmail（users 的 doc id）；
@@ -172,7 +180,12 @@ export default function DashboardPage() {
 
   // ── 個人首頁：接下來、專案紀念章(都由既有資料推導，不新增資料)──
   const isTeamMember = role === 'designer' || role === 'planner'
-  const upNext = isTeamMember ? buildUpNext({ today, assignedRequests, ongoingShows, upcomingShows, myProjects }) : []
+  // 我負責的新品上官網：依「產品線負責人」對到我(登入信箱或名字)的、還沒上線的新品，預計上線日近的在前
+  const myNames = [me?.name, myUser?.displayName, user?.displayName]
+  const myNewProducts = role === 'designer'
+    ? sortByLaunch(newProducts.filter(p => !isLive(p) && ownersForProduct(p, ownerDocs).owners.some(o => isOwnerMe(o, { email, names: myNames }))))
+    : []
+  const upNext = isTeamMember ? buildUpNext({ today, assignedRequests, ongoingShows, upcomingShows, myProjects, newProducts: myNewProducts }) : []
   const meId = me?.id || ''
   const myBadges = meId ? deriveBadges({ projects, personId: meId, today }) : []
   // 這台裝置上看過哪些章：只有「之後新增」的才算新章；第一次只建立基準，不會把過去的章當成新的。
@@ -208,6 +221,7 @@ export default function DashboardPage() {
 
       {/* 接下來 / 專案紀念章 / 部門工作室預覽(組員專屬；他部門申請人與主管不顯示接下來與預覽) */}
       {isTeamMember && <UpNextCard items={upNext} />}
+      {role === 'designer' && <MyNewProductsCard items={myNewProducts} today={today} />}
       {me && role !== 'requester' && (
         <div className="mb-6 rounded-[22px] bg-white p-5 ring-1 ring-black/5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
           <BadgeShelf badges={myBadges} newIds={newBadgeIds} />
