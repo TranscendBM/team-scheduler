@@ -462,8 +462,10 @@ export default function ProductLineOwnersPage() {
 
           {view === 'line' && (
             <div className="space-y-6">
+              {/* 嵌入式解決方案、消費性產品左右並排(窄螢幕上下排)；只篩選單一產品線時佔滿整列 */}
+              <div className={`grid gap-6 items-start ${visibleLines.length > 1 ? 'xl:grid-cols-2' : ''}`}>
               {visibleLines.map(l => (
-                <div key={l.key}>
+                <div key={l.key} className="min-w-0">
                   <h3 className="text-sm font-semibold text-gray-700 mb-2">{l.label}</h3>
                   <div className="space-y-3">
                     {l.categories.map(c => (
@@ -484,6 +486,7 @@ export default function ProductLineOwnersPage() {
                   </div>
                 </div>
               ))}
+              </div>
 
               {visibleOrphans.length > 0 && (
                 <div>
