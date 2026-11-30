@@ -19,7 +19,7 @@ const renameUserLoginFn = httpsCallable(functions, 'renameUserLogin')
 // 比對兩邊資料用的是「公司信箱」：people.email 對應 users.notifyEmail（兩者本來就是同一組公司信箱），
 // 不是 users 的 doc id（那是 Gmail 登入帳號，跟公司信箱是兩個不同的值，之前誤用 Gmail 去比對過一次）。
 const emptyForm = { name: '', role: 'designer', email: '', avatarUrl: '', grantLogin: false, newLoginEmail: '', active: true, regions: [] }
-const emptyManagerForm = { email: '', displayName: '', notifyEmail: '', active: true }
+const emptyManagerForm = { email: '', displayName: '', notifyEmail: '', avatarUrl: '', active: true }
 
 export default function PeoplePage() {
   const { isManager, email: myEmail } = useAuth()
@@ -75,6 +75,13 @@ export default function PeoplePage() {
     return key ? glbUrl(key, avatarManifest) : ''
   }
   const [linkPreview, setLinkPreview] = useState('')
+  const [managerPreview, setManagerPreview] = useState(null) // { name, src }
+  // 主管帳號的 3D 頭像：自己 users 文件的連結優先，沒有才用專案內檔案(用通知信箱、登入 Gmail 的前綴去對)
+  function managerModelUrl(u) {
+    if (u.avatarUrl) return u.avatarUrl
+    const key = resolveGlbKey(avatarKeys(u.notifyEmail, u.email), avatarManifest)
+    return key ? glbUrl(key, avatarManifest) : ''
+  }
 
   function getAssignedProjects(personId) {
     return projects.filter(p => (p.assignments || []).some(a => a.personId === personId))
@@ -187,7 +194,7 @@ export default function PeoplePage() {
   }
   function openManagerEdit(u) {
     setEditManagerEmail(u.email)
-    setManagerForm({ email: u.email, displayName: u.displayName || '', notifyEmail: u.notifyEmail || '', active: u.active !== false })
+    setManagerForm({ email: u.email, displayName: u.displayName || '', notifyEmail: u.notifyEmail || '', avatarUrl: u.avatarUrl || '', active: u.active !== false })
     setManagerError('')
     setShowManagerModal(true)
   }
@@ -195,6 +202,8 @@ export default function PeoplePage() {
     if (!isManager) return
     const email = managerForm.email.trim().toLowerCase()
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setManagerError('請輸入有效的 email'); return }
+    const mgrAvatar = normalizeAvatarUrl(managerForm.avatarUrl)
+    if (!mgrAvatar.ok) { setManagerError(mgrAvatar.error); return }
     // 此 email 在 users 已有帳號：若已是主管就維持擋下；若是其他角色（畫面上的主管區看不到），
     // 顯示現有角色並讓主管確認後「改為主管」，不再只丟一句看不到對象的「已存在」。
     const existing = !editManagerEmail && users.find(u => u.email === email)
@@ -210,6 +219,7 @@ export default function PeoplePage() {
       await setDoc(doc(db, 'users', email), {
         email, displayName: managerForm.displayName.trim() || existing?.displayName || '',
         notifyEmail: managerForm.notifyEmail.trim().toLowerCase() || existing?.notifyEmail || '',
+        avatarUrl: mgrAvatar.url, // 主管沒有 people 資料時，3D 頭像連結存在自己的 users 文件
         role: 'manager', active: managerForm.active, regions: [],
       })
       setShowManagerModal(false)
@@ -305,6 +315,7 @@ export default function PeoplePage() {
                       <th className="text-left px-4 py-2.5 font-medium">登入 Email (Gmail)</th>
                       <th className="text-left px-4 py-2.5 font-medium">名稱</th>
                       <th className="text-left px-4 py-2.5 font-medium">通知信箱</th>
+                      <th className="text-left px-4 py-2.5 font-medium">3D 頭像</th>
                       <th className="text-left px-4 py-2.5 font-medium">狀態</th>
                       <th className="px-4 py-2.5"></th>
                     </tr>
@@ -317,6 +328,12 @@ export default function PeoplePage() {
                         </td>
                         <td className="px-4 py-2.5 text-gray-600">{u.displayName || '—'}</td>
                         <td className="px-4 py-2.5 text-gray-600">{u.notifyEmail || <span className="text-amber-500">未設定</span>}</td>
+                        <td className="px-4 py-2.5">
+                          {managerModelUrl(u) ? (
+                            <button onClick={() => setManagerPreview({ name: u.displayName || u.email, src: managerModelUrl(u) })}
+                              className="text-xs px-2 py-0.5 rounded bg-indigo-50 text-indigo-600 hover:bg-indigo-100">3D 預覽</button>
+                          ) : <span className="text-xs text-gray-400">—</span>}
+                        </td>
                         <td className="px-4 py-2.5">
                           {u.active === false ? <span className="text-xs text-gray-500">已停用</span> : <span className="text-xs text-green-600">啟用中</span>}
                         </td>
@@ -342,6 +359,8 @@ export default function PeoplePage() {
           </div>
         )}
       </div>
+
+      {managerPreview && <AvatarPreviewModal name={managerPreview.name} src={managerPreview.src} onClose={() => setManagerPreview(null)} />}
 
       {/* 成員（設計師/Planner）新增／編輯 modal */}
       {showModal && (
@@ -542,6 +561,21 @@ export default function PeoplePage() {
               <input type="email" placeholder="通知信箱（公司，選填）" value={managerForm.notifyEmail}
                 onChange={e => setManagerForm(f => ({ ...f, notifyEmail: e.target.value }))}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+              <div>
+                <div className="flex gap-2">
+                  <input type="url" placeholder="3D 頭像連結（選填，https://…/name.glb）" value={managerForm.avatarUrl}
+                    onChange={e => setManagerForm(f => ({ ...f, avatarUrl: e.target.value }))}
+                    className="flex-1 min-w-0 border border-gray-300 rounded-lg px-3 py-2 text-sm" />
+                  <button type="button" disabled={!managerForm.avatarUrl.trim()}
+                    onClick={() => {
+                      const r = normalizeAvatarUrl(managerForm.avatarUrl)
+                      if (!r.ok) { setManagerError(r.error); return }
+                      setManagerError(''); setManagerPreview({ name: managerForm.displayName || managerForm.email || '預覽', src: r.url })
+                    }}
+                    className="px-3 py-2 text-sm rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-40 flex-shrink-0">預覽</button>
+                </div>
+                <p className="text-xs text-gray-500 mt-1">登入後儀表板會顯示這個角色；沒有「人員管理」成員資料的主管，連結就存在這裡</p>
+              </div>
               <label className="flex items-center gap-2 text-sm text-gray-600">
                 <input type="checkbox" checked={managerForm.active} onChange={e => setManagerForm(f => ({ ...f, active: e.target.checked }))} />
                 啟用

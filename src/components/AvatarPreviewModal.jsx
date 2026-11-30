@@ -15,7 +15,7 @@ export default function AvatarPreviewModal({ name, src, onClose }) {
   }, [onClose])
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={(e) => { e.stopPropagation(); onClose() }} role="dialog" aria-modal="true" aria-label={`${name}的 3D 頭像`}>
+    <div className="fixed inset-0 z-[60] bg-black/40 flex items-center justify-center p-4" onClick={(e) => { e.stopPropagation(); onClose() }} role="dialog" aria-modal="true" aria-label={`${name}的 3D 頭像`}>
       <div className="bg-white rounded-2xl shadow-xl w-80 p-5" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-2">
           <p className="font-semibold text-gray-800">{name}</p>

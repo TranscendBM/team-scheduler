@@ -171,7 +171,7 @@ export default function DashboardPage() {
         name={me?.name || user?.displayName || ''}
         avatarKey={avatarKey(me?.email, myUser?.notifyEmail, email)}
         avatarKeys={avatarKeys(me?.email, myUser?.notifyEmail, email)}
-        modelUrl={me?.avatarUrl || ''}
+        modelUrl={me?.avatarUrl || myUser?.avatarUrl || ''}
         photoURL={user?.photoURL}
         messages={buildCompanionMessages({
           name: me?.name || user?.displayName || '', role, today, hour: new Date().getHours(),
