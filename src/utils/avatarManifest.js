@@ -8,7 +8,8 @@
 // Firebase Hosting 對不存在的檔案會回首頁(不是 404)，所以不能用「試著抓 .glb」判斷有沒有，要看清單。
 import { avatarKeys } from './companionMessages'
 
-export const EMPTY_MANIFEST = { v: 0, glb: [], aliases: {} }
+// thumbs：實際存在的縮圖檔名清單(public/avatars/thumbs/<檔名>.png)；null＝舊版 manifest 沒有這份清單
+export const EMPTY_MANIFEST = { v: 0, glb: [], aliases: {}, thumbs: null }
 
 let manifestPromise = null
 export function loadAvatarManifest() {
@@ -18,6 +19,7 @@ export function loadAvatarManifest() {
       v: j?.v ?? 0,
       glb: Array.isArray(j?.glb) ? j.glb : [],
       aliases: j?.aliases && typeof j.aliases === 'object' ? j.aliases : {},
+      thumbs: Array.isArray(j?.thumbs) ? j.thumbs : null,
     }))
     .catch(() => EMPTY_MANIFEST)
   return manifestPromise

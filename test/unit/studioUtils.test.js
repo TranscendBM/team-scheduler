@@ -179,3 +179,31 @@ describe('慶祝節流與設定', () => {
     expect(() => markCelebratedThisSession()).not.toThrow()
   })
 })
+
+import { thumbCandidates, pickThumbKey, thumbUrlOf } from '../../src/utils/avatarThumb.js'
+
+describe('縮圖對應：模型檔名 → 公司信箱前綴 → 名字', () => {
+  const ashley = { name: 'Ashley', email: 'Ashley_Lin@transcend-info.com' }
+  it('候選依序是模型檔名、信箱前綴、名字第一個英文字，去重並轉小寫', () => {
+    expect(thumbCandidates('https://x.com/3d/Ashley.glb?v=2', ashley)).toEqual(['ashley', 'ashley_lin'])
+    expect(thumbCandidates('', ashley)).toEqual(['ashley_lin', 'ashley'])
+    expect(thumbCandidates('/avatars/tingwei.glb', { name: 'Tingwei Chen', email: 'tw@x.com' })).toEqual(['tingwei', 'tw'])
+  })
+  it('中文名字、沒資料都不會產生奇怪的候選', () => {
+    expect(thumbCandidates('', { name: '王小明', email: '' })).toEqual([])
+    expect(thumbCandidates(undefined, undefined)).toEqual([])
+  })
+  it('有清單時只挑清單裡確定存在的(模型檔名對不到，就退而求其次用信箱前綴)', () => {
+    expect(pickThumbKey(['ashley_x', 'ashley_lin', 'ashley'], ['ashley_lin', 'tingwei'])).toBe('ashley_lin')
+    expect(pickThumbKey(['nobody'], ['ashley_lin'])).toBe('')
+  })
+  it('沒有清單(舊版 manifest)就用第一個候選；沒有候選回空字串', () => {
+    expect(pickThumbKey(['a', 'b'], null)).toBe('a')
+    expect(pickThumbKey(['a'], undefined)).toBe('a')
+    expect(pickThumbKey([], ['a'])).toBe('')
+  })
+  it('縮圖網址帶版本號', () => {
+    expect(thumbUrlOf('ashley', 6)).toBe('/avatars/thumbs/ashley.png?v=6')
+    expect(thumbUrlOf('', 6)).toBe('')
+  })
+})

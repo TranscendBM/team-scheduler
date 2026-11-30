@@ -1,5 +1,22 @@
 {
-  "v": 5,
-  "glb": ["ashley_lin", "tingwei"],
-  "aliases": { "tingwei135": "tingwei" }
+  "v": 6,
+  "glb": [
+    "ashley_lin",
+    "tingwei"
+  ],
+  "aliases": {
+    "tingwei135": "tingwei"
+  },
+  "thumbs": [
+    "abby",
+    "ashley",
+    "ashley_lin",
+    "ecco",
+    "elvis",
+    "rachel",
+    "sherry",
+    "shinpei",
+    "tingwei",
+    "yuna"
+  ]
 }

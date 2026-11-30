@@ -15,4 +15,8 @@
    `http://localhost:5173/scripts/avatar-thumbs/harness.html?keys=ashley_lin,tingwei,ecco`
 
    模型在別的資料夾時加 `&base=/路徑`。頁面會顯示每一張的結果，PNG 會直接寫進 `public/avatars/thumbs/`。
-4. 確認縮圖看起來正常後 commit、部署。`manifest.json` 的版本號 `v` 加 1，瀏覽器才不會用到舊縮圖。
+4. 接收器每寫完一張，會自動把「實際存在的縮圖清單」更新進 `public/avatars/manifest.json` 的 `thumbs` 欄位。
+   網站只會請求清單裡有的縮圖，所以**新增縮圖後一定要確認 `thumbs` 有包含它**。
+5. 確認縮圖看起來正常後，把 `manifest.json` 的版本號 `v` 加 1(瀏覽器才不會用到舊縮圖)，再 commit、部署。
+
+縮圖檔名對應規則(依序嘗試)：3D 模型檔名 → 公司信箱前綴 → 名字第一個英文字。

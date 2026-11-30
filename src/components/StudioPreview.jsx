@@ -35,7 +35,7 @@ export default function StudioPreview({ people, projects, leaves, outings, manif
           const ps = presence ? PRESENCE_STYLE[presence.kind] : null
           return (
             <li key={person.id} className="relative flex-shrink-0 w-[46px] h-[56px] flex items-end justify-center" title={`${person.name}${presence ? `・${presence.label}` : ''}`}>
-              <MemberThumb name={person.name} modelUrl={personModelUrl(person, null, manifest)} version={manifest?.v}
+              <MemberThumb name={person.name} modelUrl={personModelUrl(person, null, manifest)} person={person} manifest={manifest}
                 imgClass="max-h-full max-w-full object-contain select-none" fallbackClass="w-10 h-10 text-sm" />
               {ps && <span className="absolute top-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-white" style={{ background: ps.color }} aria-hidden="true" />}
             </li>

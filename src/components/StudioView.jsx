@@ -56,7 +56,7 @@ export default function StudioView({ people, projects, leaves, outings, users = 
                       )}
                     </div>
                     <div className="h-[116px] sm:h-[132px] flex items-end justify-center">
-                      <MemberThumb name={person.name} modelUrl={modelOf(person)} version={manifest?.v}
+                      <MemberThumb name={person.name} modelUrl={modelOf(person)} person={person} manifest={manifest}
                         imgClass="max-h-full max-w-full object-contain select-none"
                         fallbackClass="w-20 h-20 text-2xl" />
                     </div>
