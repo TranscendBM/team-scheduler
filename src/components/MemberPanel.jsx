@@ -209,7 +209,7 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
           )}
 
           <div className="mt-8 pb-2">
-            <BadgeShelf badges={badges} title="專案紀念章" defaultAll emptyText="這位同事還沒有結案的專案紀念章。" />
+            <BadgeShelf badges={badges} title="專案紀念章" defaultAll grouped emptyText="這位同事還沒有結案的專案紀念章。" />
           </div>
         </div>
       </div>

@@ -15,6 +15,22 @@ export const BADGE_TYPES = ['tradeshow', 'event', 'award', 'design', 'seasonal_k
 
 export const BADGE_TYPE_LABEL = { tradeshow: '展覽', event: '活動', award: '報獎', design: '設計', seasonal_kv: '設計' }
 
+// 紀念章的分類(工作室面板依這個分組)：順序固定；季節 KV 歸在「設計」。icon 是 Google Material Symbols(見 components/MaterialIcon.jsx)
+export const BADGE_GROUPS = [
+  { key: 'tradeshow', label: '展覽', icon: 'storefront' },
+  { key: 'event', label: '活動', icon: 'celebration' },
+  { key: 'award', label: '報獎', icon: 'trophy' },
+  { key: 'design', label: '設計', icon: 'palette' },
+]
+export const badgeGroupKey = (type) => (['tradeshow', 'event', 'award'].includes(type) ? type : 'design')
+
+// 把章依分類分組(沒有章的分類不回傳)；組內維持原本順序(結案日新的在前)
+export function groupBadges(badges) {
+  return BADGE_GROUPS
+    .map(g => ({ ...g, badges: (badges || []).filter(b => badgeGroupKey(b.type) === g.key) }))
+    .filter(g => g.badges.length > 0)
+}
+
 // 該專案「結案日」：過了這天就算結案。回傳 '' 代表無法判定(不發章)
 export function badgeCloseDate(p) {
   if (!p || p.dateTbd) return ''
