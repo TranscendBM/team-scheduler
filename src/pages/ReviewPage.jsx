@@ -44,6 +44,8 @@ export default function ReviewPage() {
   // 設計師、Planner 的顯示順序：跟「人員管理」的 ↑↓ 排序一致(指派按鈕、工作量面板、代理人選單都照這個順序)
   const { designerOrder, plannerOrder } = usePeopleOrder()
   const designers = sortByNameOrder(designersRaw, d => d.displayName, designerOrder)
+  // 星號(重要)只有主管看得到：代理審核人的工作量面板不顯示 ★、也不加乘，免得數字對不上看得到的件數
+  const loadRequests = isManager ? requests : requests.map(r => (r.important ? { ...r, important: false } : r))
   const planners = sortByNameOrder(plannersRaw, p => p.displayName, plannerOrder)
 
   useEffect(() => {
@@ -460,7 +462,7 @@ export default function ReviewPage() {
         <div className="bg-white rounded-xl border border-gray-200 p-4">
           <p className="text-sm font-semibold text-gray-700">👥 設計師工作量</p>
           {/* 算法(見 utils/designerLoad.js)：只計已發稿、設計中；設計確認中是在等對方確認，不計入；★ 重要案件加乘 */}
-          <p className="text-xs text-gray-500 mt-0.5 mb-3">不含設計確認中；★ 重要案件以 {STAR_WEIGHT} 件計</p>
+          <p className="text-xs text-gray-500 mt-0.5 mb-3">不含設計確認中{isManager ? `；★ 重要案件以 ${STAR_WEIGHT} 件計` : ''}</p>
           {designers.length === 0 ? (
             <p className="text-xs text-gray-500">尚無設計師，請先到人員管理新增</p>
           ) : (
@@ -468,12 +470,12 @@ export default function ReviewPage() {
               {designers.map(dz => {
                 // 算 loading 的案件(已發稿、設計中)，有標記重要(★，見需求總表的 toggleImportant)的排前面，
                 // 避免超過 4 筆被截斷時剛好漏掉；n 是加乘後的分數(★ 案件算 STAR_WEIGHT 件)
-                const items = loadItems(requests, dz.email)
+                const items = loadItems(loadRequests, dz.email)
                 const n = loadScore(items)
                 const stars = items.filter(r => r.important).length
-                const waiting = waitingCount(requests, dz.email)
+                const waiting = waitingCount(loadRequests, dz.email)
                 const level = loadLevel(n)
-                const maxCount = Math.max(1, ...designers.map(d2 => loadScore(loadItems(requests, d2.email))))
+                const maxCount = Math.max(1, ...designers.map(d2 => loadScore(loadItems(loadRequests, d2.email))))
                 return (
                   <div key={dz.email}>
                     <div className="flex items-center justify-between gap-2 mb-1">
