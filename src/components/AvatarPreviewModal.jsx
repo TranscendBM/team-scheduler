@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import CompanionModel from './CompanionModel'
-import { glbUrl } from '../utils/avatarManifest'
 
-// 人員管理頁：點頭像放大預覽 3D 角色(可拖曳旋轉)。模型檔數 MB，所以只在點開時才載入，列表上不載入。
-export default function AvatarPreviewModal({ name, glbKey, manifest, onClose }) {
+// 放大預覽 3D 角色(可拖曳旋轉)：人員管理卡片的 ⤢，以及編輯視窗輸入連結後的「預覽」(用來確認連結和 CORS 設定正確)。
+// src：模型檔完整網址
+export default function AvatarPreviewModal({ name, src, onClose }) {
   const [failed, setFailed] = useState(false)
   const fail = useCallback(() => setFailed(true), [])
   const noop = useCallback(() => {}, [])
@@ -15,7 +15,7 @@ export default function AvatarPreviewModal({ name, glbKey, manifest, onClose }) 
   }, [onClose])
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={onClose} role="dialog" aria-modal="true" aria-label={`${name}的 3D 頭像`}>
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={(e) => { e.stopPropagation(); onClose() }} role="dialog" aria-modal="true" aria-label={`${name}的 3D 頭像`}>
       <div className="bg-white rounded-2xl shadow-xl w-80 p-5" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-2">
           <p className="font-semibold text-gray-800">{name}</p>
@@ -23,9 +23,9 @@ export default function AvatarPreviewModal({ name, glbKey, manifest, onClose }) 
         </div>
         <div className="h-72 rounded-xl bg-gray-50 flex items-center justify-center">
           {failed ? (
-            <p className="text-sm text-gray-500">模型載入失敗</p>
+            <p className="text-sm text-gray-500 px-4 text-center">模型載入失敗，請確認連結正確，且伺服器有允許本站讀取(CORS)</p>
           ) : (
-            <CompanionModel src={glbUrl(glbKey, manifest)} tone="info" onTap={noop} onError={fail} label={`${name}的 3D 頭像`} />
+            <CompanionModel src={src} tone="info" onTap={noop} onError={fail} label={`${name}的 3D 頭像`} />
           )}
         </div>
         <p className="text-xs text-gray-400 mt-2 text-center">可拖曳旋轉・登入後儀表板也會顯示這個角色</p>

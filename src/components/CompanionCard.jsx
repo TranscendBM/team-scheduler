@@ -10,15 +10,15 @@ const TONE = {
 }
 
 // 儀表板最上面的「我的夥伴」：角色 + 對話泡泡。
-// 角色優先順序：3D 模型(.glb，見 manifest) → 圖片 public/avatars/<key>.png → Google 頭像 → 姓名縮寫。
+// 角色優先順序：3D 模型(人員管理填的連結 modelUrl → 專案內 manifest 的 .glb) → 圖片 public/avatars/<key>.png → Google 頭像 → 姓名縮寫。
 // 點角色會彈跳並換下一則訊息(3D 模型拖曳旋轉不會換訊息)。
-export default function CompanionCard({ name, avatarKey, avatarKeys, photoURL, messages }) {
+export default function CompanionCard({ name, avatarKey, avatarKeys, modelUrl, photoURL, messages }) {
   const [idx, setIdx] = useState(0)
   const [bouncing, setBouncing] = useState(false)
   const [imgFailed, setImgFailed] = useState(false)
   const [photoFailed, setPhotoFailed] = useState(false)
   const [manifest, setManifest] = useState(EMPTY_MANIFEST)
-  const [glbFailed, setGlbFailed] = useState(false)
+  const [failedSrc, setFailedSrc] = useState('')
 
   const keysId = (avatarKeys || [avatarKey]).filter(Boolean).join('|')
   useEffect(() => {
@@ -31,7 +31,9 @@ export default function CompanionCard({ name, avatarKey, avatarKeys, photoURL, m
   const list = messages?.length ? messages : [{ tone: 'info', text: '你好！' }]
   const msg = list[idx % list.length]
   const png = avatarKey && !imgFailed ? `/avatars/${avatarKey}.png` : null
-  const show3d = !!glbKey && !glbFailed
+  // 人員管理填的連結優先；沒有才用專案內的檔案。連結載入失敗(連結錯、CORS 沒開)就退回圖片/縮寫
+  const src3d = modelUrl || (glbKey ? glbUrl(glbKey, manifest) : '')
+  const show3d = !!src3d && failedSrc !== src3d
 
   const next = useCallback(() => {
     setBouncing(true)
@@ -43,7 +45,7 @@ export default function CompanionCard({ name, avatarKey, avatarKeys, photoURL, m
     const t = setTimeout(() => setBouncing(false), 520)
     return () => clearTimeout(t)
   }, [bouncing])
-  const failGlb = useCallback(() => setGlbFailed(true), [])
+  const failGlb = useCallback(() => setFailedSrc(src3d), [src3d])
 
   const fallback = png ? (
     <img src={png} alt={`${name || '我'}的夥伴`} onError={() => setImgFailed(true)}
@@ -61,7 +63,7 @@ export default function CompanionCard({ name, avatarKey, avatarKeys, photoURL, m
     <span className={`block w-full h-full ${bouncing ? 'companion-bounce' : ''}`}>
       <span className="companion-float block w-full h-full">
         {show3d ? (
-          <CompanionModel src={glbUrl(glbKey, manifest)} poster={png} tone={msg.tone}
+          <CompanionModel src={src3d} poster={png} tone={msg.tone}
             onTap={next} onError={failGlb} label={`${name || '我'}的夥伴`} />
         ) : fallback}
       </span>
