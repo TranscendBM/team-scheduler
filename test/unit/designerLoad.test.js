@@ -37,11 +37,11 @@ describe('設計師 loading 的算法', () => {
     expect(items.map(r => r.id)).toEqual(['star', 'soon', 'later', 'none'])
   })
   it('等級門檻套用在加乘後的分數：0 沒案件、≤2 輕鬆、≤5 適中、其餘吃緊', () => {
-    expect(loadLevel(0).label).toBe('目前沒有進行中案件')
-    expect(loadLevel(2).label).toBe('輕鬆')
+    expect(loadLevel(0)).toMatchObject({ key: 'none', label: '目前沒有進行中案件' })
+    expect(loadLevel(2)).toMatchObject({ key: 'light', label: '輕鬆' })
     expect(loadLevel(3).label).toBe('適中')
-    expect(loadLevel(5).label).toBe('適中')
-    expect(loadLevel(6).label).toBe('吃緊')
+    expect(loadLevel(5)).toMatchObject({ key: 'mid', label: '適中' })
+    expect(loadLevel(6)).toMatchObject({ key: 'high', label: '吃緊' })
     // 兩件星號案件(分數 4)原本只算 2 件「輕鬆」，加乘後是「適中」
     expect(loadLevel(loadScore([mk({ important: true }), mk({ id: '2', important: true })])).label).toBe('適中')
   })

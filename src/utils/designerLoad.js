@@ -29,9 +29,10 @@ export function waitingCount(requests, email) {
   return (requests || []).filter(r => r.status === 'reviewing' && assignedTo(r, email)).length
 }
 
+// key 給各頁自己決定外觀用(審核頁用實心色條，設計師儀表板用淡色標籤)；門檻與名稱兩頁共用同一套
 export function loadLevel(score) {
-  if (score === 0) return { label: '目前沒有進行中案件', color: 'bg-gray-300' }
-  if (score <= 2) return { label: '輕鬆', color: 'bg-emerald-500' }
-  if (score <= 5) return { label: '適中', color: 'bg-amber-500' }
-  return { label: '吃緊', color: 'bg-red-500' }
+  if (score === 0) return { key: 'none', label: '目前沒有進行中案件', color: 'bg-gray-300' }
+  if (score <= 2) return { key: 'light', label: '輕鬆', color: 'bg-emerald-500' }
+  if (score <= 5) return { key: 'mid', label: '適中', color: 'bg-amber-500' }
+  return { key: 'high', label: '吃緊', color: 'bg-red-500' }
 }

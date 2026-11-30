@@ -3,6 +3,7 @@ import { collection, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 import { statusMeta, ACTIVE_STATUSES } from '../utils/requestConstants'
 import { urgentInfo } from '../utils/requestUrgency'
+import { loadItems, loadScore, loadLevel, waitingCount, STAR_WEIGHT } from '../utils/designerLoad'
 import RequestDetailModal from '../components/RequestDetailModal'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -27,12 +28,13 @@ function toDate(v) {
 function dayStart(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x }
 function fmtMD(d) { return `${d.getMonth() + 1}/${d.getDate()}` }
 
-// loading 等級:進行中任務數 → 顏色
-function loadingMeta(n) {
-  if (n === 0) return { label: '無任務', cls: 'bg-gray-100 text-gray-500' }
-  if (n <= 2) return { label: `${n} 件 · 輕度`, cls: 'bg-emerald-100 text-emerald-700' }
-  if (n <= 4) return { label: `${n} 件 · 中度`, cls: 'bg-amber-100 text-amber-700' }
-  return { label: `${n} 件 · 高度`, cls: 'bg-red-100 text-red-700' }
+// loading 等級的標籤顏色。算法、門檻、名稱跟需求審核頁的「設計師工作量」同一套(見 utils/designerLoad.js)：
+// 只計已發稿、設計中，設計確認中不計入，★ 重要案件加乘
+const LEVEL_BADGE = {
+  none: 'bg-gray-100 text-gray-500',
+  light: 'bg-emerald-100 text-emerald-700',
+  mid: 'bg-amber-100 text-amber-700',
+  high: 'bg-red-100 text-red-700',
 }
 
 export default function RequestsDashboardPage() {
@@ -82,7 +84,7 @@ export default function RequestsDashboardPage() {
   return (
     <div className="p-8 max-w-6xl mx-auto">
       <h1 className="text-2xl font-bold text-gray-800 mb-1">設計師儀表板</h1>
-      <p className="text-sm text-gray-500 mb-5">監控每位設計師的需求 loading(僅計進行中:已發稿/設計中/確認中),點色塊看詳情</p>
+      <p className="text-sm text-gray-500 mb-5">監控每位設計師的需求 loading(只計已發稿、設計中，設計確認中不計入;★ 重要案件以 {STAR_WEIGHT} 件計),色塊顯示全部進行中案件,點色塊看詳情</p>
 
       {/* 圖例 */}
       <div className="flex flex-wrap gap-4 mb-4 text-xs text-gray-500">
@@ -106,12 +108,20 @@ export default function RequestsDashboardPage() {
 
         {designers.map(d => {
           const bars = barsFor(d.email)
-          const lm = loadingMeta(bars.length)
+          // loading：只算已發稿、設計中，★ 加乘；設計確認中的色塊仍會顯示在圖上，但不計入
+          const items = loadItems(requests, d.email)
+          const score = loadScore(items)
+          const stars = items.filter(r => r.important).length
+          const waiting = waitingCount(requests, d.email)
+          const lv = loadLevel(score)
           return (
             <div key={d.email} className="flex border-b border-gray-50 last:border-0">
               <div className="w-44 shrink-0 px-4 py-3">
                 <p className="text-sm font-medium text-gray-700">{d.displayName || d.email}</p>
-                <span className={`inline-block mt-1 text-xs px-2 py-0.5 rounded-full ${lm.cls}`}>{lm.label}</span>
+                <span className={`inline-block mt-1 text-xs px-2 py-0.5 rounded-full ${LEVEL_BADGE[lv.key]}`}>
+                  {items.length === 0 ? '無任務' : `${items.length} 件${stars > 0 ? `（★${stars} 加乘）` : ''} · ${lv.label}`}
+                </span>
+                {waiting > 0 && <p className="text-[11px] text-gray-400 mt-1">另有 {waiting} 件設計確認中(不計入)</p>}
               </div>
               <div className="flex-1 relative py-2 pr-2 min-h-[52px]">
                 {/* 今天線 */}
@@ -127,7 +137,7 @@ export default function RequestsDashboardPage() {
                     }`}
                     style={{ left: `${b.left}%`, width: `${b.width}%`, top: `${8 + i * 24}px` }}
                     title={`${b.r.projectName} · 交期 ${b.r.dueDate || '未定'}`}>
-                    {urgentInfo(b.r).urgent ? '🔥' : ''}{b.r.projectName}
+                    {b.r.important ? '★' : ''}{urgentInfo(b.r).urgent ? '🔥' : ''}{b.r.projectName}
                   </button>
                 ))}
                 {bars.length > 0 && <div style={{ height: `${bars.length * 24}px` }} />}
