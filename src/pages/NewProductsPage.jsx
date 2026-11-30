@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -153,7 +154,7 @@ export default function NewProductsPage() {
               {lineMeta(p.line)?.label} · {cat?.label || p.category}
               {cat && (
                 <a href={categoryUrl(p.line, p.category)} target="_blank" rel="noreferrer"
-                  className="ml-1.5 text-blue-500 hover:underline">官網分類頁 ↗</a>
+                  className="ml-1.5 text-blue-500 hover:underline">官網分類頁 <Icon name="external" bare /></a>
               )}
             </p>
             {/* 負責設計師：依「產品線負責人」自動對應，換人會跟著變；對到的設計師會在自己的首頁看到這個新品 */}
@@ -280,7 +281,7 @@ export default function NewProductsPage() {
             <div className="pt-3 mt-6 border-t border-gray-200">
               <button onClick={() => setLiveOpen(v => !v)}
                 className="flex items-center gap-1.5 text-xs text-gray-500 font-medium mb-3 hover:text-gray-700">
-                <span className={`inline-block transition-transform ${liveOpen ? 'rotate-90' : ''}`}>▶</span>
+                <span className={`inline-block transition-transform ${liveOpen ? 'rotate-90' : ''}`}><Icon name="chevron-right" bare /></span>
                 已上線
                 <CountBadge count={liveList.length} tone="gray" />
               </button>

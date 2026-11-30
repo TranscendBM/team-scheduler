@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { useSearchParams } from 'react-router-dom'
 import { collection, onSnapshot, deleteDoc, doc } from 'firebase/firestore'
 import * as XLSX from '@e965/xlsx'
@@ -133,7 +134,7 @@ export default function TradeshowListPage() {
         <div className="flex items-center gap-2">
           <button onClick={exportExcel}
             className="bg-white border border-gray-300 text-gray-600 text-sm px-4 py-2 rounded-lg hover:bg-gray-50 font-medium">
-            ⬇ 匯出 Excel
+            <Icon name="download" />匯出 Excel
           </button>
           {isManager && (
             <button onClick={() => setCreating(true)}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { collection, onSnapshot, doc, getDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import {
@@ -68,13 +69,13 @@ export default function CalendarPage() {
         // Designer work start
         const dsDate = toLocalDateStr(getWorkStart(p.startDate, 'designer', rules, level))
         if (dsDate === dateStr) {
-          events.push({ key: `${p.id}-ds`, label: p.name, sub: '設計師開始', color, dot: '✏' })
+          events.push({ key: `${p.id}-ds`, label: p.name, sub: '設計師開始', color, dot: 'pencil' })
         }
 
         // Planner work start
         const psDate = toLocalDateStr(getWorkStart(p.startDate, 'planner', rules, level))
         if (psDate === dateStr) {
-          events.push({ key: `${p.id}-ps`, label: p.name, sub: 'Planner開始', color, dot: '📋' })
+          events.push({ key: `${p.id}-ps`, label: p.name, sub: 'Planner開始', color, dot: 'clipboard' })
         }
 
         // Tradeshow milestones (邀請函, 新聞稿, LI預告, LI發文)
@@ -87,7 +88,7 @@ export default function CalendarPage() {
               label: p.name,
               sub: isShowDay ? '展覽開始' : ms.label,
               color,
-              dot: isShowDay ? '🚀' : '◆',
+              dot: isShowDay ? 'rocket' : 'diamond',
             })
           }
         }
@@ -95,7 +96,7 @@ export default function CalendarPage() {
       } else if (p.type === 'design' || p.type === 'seasonal_kv') {
         // Design project start
         if (p.startDate === dateStr) {
-          events.push({ key: `${p.id}-start`, label: p.name, sub: '設計開始', color, dot: '✏' })
+          events.push({ key: `${p.id}-start`, label: p.name, sub: '設計開始', color, dot: 'pencil' })
         }
 
         // KV release milestone
@@ -111,20 +112,20 @@ export default function CalendarPage() {
 
         // End / event date
         if (p.endDate && p.endDate === dateStr) {
-          events.push({ key: `${p.id}-end`, label: p.name, sub: '活動日', color, dot: '🎨' })
+          events.push({ key: `${p.id}-end`, label: p.name, sub: '活動日', color, dot: 'palette' })
         }
 
       } else if (p.type === 'event') {
         if (p.startDate === dateStr) {
-          events.push({ key: `${p.id}-start`, label: p.name, sub: '活動開始', color, dot: '🎯' })
+          events.push({ key: `${p.id}-start`, label: p.name, sub: '活動開始', color, dot: 'target' })
         }
         if (p.endDate && p.endDate !== p.startDate && p.endDate === dateStr) {
-          events.push({ key: `${p.id}-end`, label: p.name, sub: '活動結束', color, dot: '🏁' })
+          events.push({ key: `${p.id}-end`, label: p.name, sub: '活動結束', color, dot: 'flag' })
         }
 
       } else if (p.type === 'award') {
         if (p.startDate === dateStr) {
-          events.push({ key: `${p.id}-start`, label: p.name, sub: '截止日', color, dot: '🏆' })
+          events.push({ key: `${p.id}-start`, label: p.name, sub: '截止日', color, dot: 'award' })
         }
       }
     }
@@ -201,7 +202,7 @@ export default function CalendarPage() {
                       className="text-sm px-1.5 py-0.5 rounded flex items-center gap-1 min-w-0"
                       style={{ backgroundColor: ev.color + '18', borderLeft: `2.5px solid ${ev.color}` }}
                       title={`${ev.label}・${ev.sub}`}>
-                      <span className="flex-shrink-0" style={{ fontSize: 13.5 }}>{ev.dot}</span>
+                      <span className="flex-shrink-0" style={{ fontSize: 13.5 }}><Icon name={ev.dot} bare /></span>
                       <span className="truncate font-medium" style={{ color: ev.color, fontSize: 13.5 }}>
                         {ev.label}
                       </span>
@@ -218,7 +219,7 @@ export default function CalendarPage() {
                         backgroundImage: 'repeating-linear-gradient(45deg, transparent, transparent 2px, rgba(255,255,255,0.25) 2px, rgba(255,255,255,0.25) 4px)',
                       }}
                       title={`${l.personName} ${l.type}`}>
-                      🏖 {l.personName}
+                      <Icon name="leave" />{l.personName}
                     </div>
                   ))}
                   {overflow > 0 && (
@@ -235,25 +236,25 @@ export default function CalendarPage() {
           <p className="text-sm font-medium text-gray-500">里程碑圖例</p>
           <div className="flex flex-wrap gap-x-5 gap-y-1.5">
             <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span>✏</span><span>設計師/設計開始</span>
+              <span><Icon name="pencil" bare /></span><span>設計師/設計開始</span>
             </div>
             <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span>📋</span><span>Planner開始</span>
+              <span><Icon name="clipboard" bare /></span><span>Planner開始</span>
             </div>
             <div className="flex items-center gap-1.5 text-base text-gray-500">
               <span>◆</span><span>邀請函・新聞稿・LinkedIn・KV里程碑</span>
             </div>
             <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span>🚀</span><span>展覽開始</span>
+              <span><Icon name="rocket" bare /></span><span>展覽開始</span>
             </div>
             <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span>🎯</span><span>活動</span>
+              <span><Icon name="target" bare /></span><span>活動</span>
             </div>
             <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span>🏆</span><span>報獎截止</span>
+              <span><Icon name="award" bare /></span><span>報獎截止</span>
             </div>
             <div className="flex items-center gap-1.5 text-base text-gray-500">
-              <span>🏖</span><span>休假</span>
+              <span><Icon name="leave" bare /></span><span>休假</span>
             </div>
           </div>
 

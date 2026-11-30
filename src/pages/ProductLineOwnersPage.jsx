@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { sortByNameOrder } from '../utils/peopleOrder'
 import { NP_PLANNER_PATH, hasNewProductPlanner, plannerConfigOf } from '../utils/newProductPlanner'
@@ -472,7 +473,7 @@ export default function ProductLineOwnersPage() {
                       <div key={c.key} className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
                         <div className="px-4 py-2.5 bg-gray-50 border-b border-gray-100 flex items-center justify-between gap-2 flex-wrap">
                           <a href={categoryUrl(c.line, c.key)} target="_blank" rel="noreferrer"
-                            className="text-sm font-medium text-gray-800 hover:text-blue-600">{c.label} <span className="text-xs text-gray-400">↗</span></a>
+                            className="text-sm font-medium text-gray-800 hover:text-blue-600">{c.label} <span className="text-xs text-gray-400"><Icon name="external" bare /></span></a>
                           {c.covered && <span className="text-note text-gray-500">此分類整體由同一組人負責，底下子分類不另列</span>}
                         </div>
                         <div className="divide-y divide-gray-100">
@@ -542,7 +543,7 @@ export default function ProductLineOwnersPage() {
           {/* 變更歷史 */}
           <div className="pt-3 mt-8 border-t border-gray-200">
             <button onClick={() => setHistoryOpen(v => !v)} className="flex items-center gap-1.5 text-xs text-gray-500 font-medium mb-3 hover:text-gray-700">
-              <span className={`inline-block transition-transform ${historyOpen ? 'rotate-90' : ''}`}>▶</span>
+              <span className={`inline-block transition-transform ${historyOpen ? 'rotate-90' : ''}`}><Icon name="chevron-right" bare /></span>
               變更歷史 <CountBadge count={history.length} tone="gray" />
             </button>
             {historyOpen && (

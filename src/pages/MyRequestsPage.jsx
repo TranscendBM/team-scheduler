@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { collection, query, where, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -91,7 +92,7 @@ export default function MyRequestsPage() {
         <span className={`w-2 h-2 rounded-full ${meta.dot}`} />
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium text-gray-800 truncate">
-            {urgentInfo(r).urgent && <span className="text-red-500 mr-1">🔥</span>}
+            {urgentInfo(r).urgent && <Icon name="flame" className="text-red-500" />}
             {r.projectName || r.title}
           </p>
           <p className="text-xs text-gray-500 mt-0.5">
@@ -139,7 +140,7 @@ export default function MyRequestsPage() {
           <div className="pt-3 mt-3 border-t border-gray-200">
             <button onClick={() => setCompletedOpen(v => !v)}
               className="flex items-center gap-1.5 text-xs text-gray-500 font-medium mb-3 hover:text-gray-700">
-              <span className={`inline-block transition-transform ${completedOpen ? 'rotate-90' : ''}`}>▶</span>
+              <span className={`inline-block transition-transform ${completedOpen ? 'rotate-90' : ''}`}><Icon name="chevron-right" bare /></span>
               已結案
               <CountBadge count={completed.length} tone="gray" />
             </button>

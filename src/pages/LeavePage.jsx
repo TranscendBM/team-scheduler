@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -219,7 +220,7 @@ export default function LeavePage() {
           )}
           <button onClick={() => setShowExportModal(true)} disabled={baseFiltered.length === 0}
             className="flex items-center gap-1.5 bg-white border border-gray-200 text-gray-600 px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">
-            📋 匯出文字
+            <Icon name="clipboard" />匯出文字
           </button>
           {isManager && (
             <button onClick={openCreate}
@@ -245,7 +246,7 @@ export default function LeavePage() {
         {monthKeys.length === 0 ? (
           <div className="flex items-center justify-center h-64 text-gray-500">
             <div className="text-center">
-              <div className="text-4xl mb-2">🏖️</div>
+              <div className="text-4xl mb-2"><Icon name="leave" bare /></div>
               <p>尚無休假記錄</p>
             </div>
           </div>

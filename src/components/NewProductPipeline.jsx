@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import Icon from './Icon'
 import { STAGES, lineMeta, categoryMeta, stageMeta, launchStatus, countByStage } from '../utils/newProducts'
 
 // 新品上官網的準備進度：各階段件數、逾期/即將上線的提醒、進行中的新品清單(上線日近的在前)。
@@ -10,7 +11,7 @@ export default function NewProductPipeline({ products, today, liveCount = 0, lim
   <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
     <div className="flex items-center justify-between mb-3">
       <p className="text-sm font-semibold text-gray-700">
-        🆕 新品上官網
+        <Icon name="new-product" />新品上官網
         {products.length > 0 && <span className="ml-2 text-xs font-normal text-gray-500">進行中 {products.length} 項{liveCount > 0 ? `・已上線 ${liveCount} 項` : ''}</span>}
         {attention > 0 && (
           <span className="ml-2 text-xs font-medium px-2 py-0.5 rounded-full bg-red-100 text-red-700">{attention} 項逾期或即將上線</span>

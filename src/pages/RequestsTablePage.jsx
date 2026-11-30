@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { useSearchParams } from 'react-router-dom'
 import { getDoc, collection, query, where, onSnapshot, doc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore'
@@ -204,7 +205,7 @@ export default function RequestsTablePage() {
               <span title="設計師自行新增，沒有經過提交審核"
                 className="inline-block text-xs font-medium bg-indigo-100 text-indigo-700 rounded px-1 py-0.5 mr-1.5 align-middle leading-none">自建</span>
             )}
-            {urgentInfo(r).urgent && !faded && <span className="text-red-500 mr-1">🔥</span>}
+            {urgentInfo(r).urgent && !faded && <Icon name="flame" className="text-red-500" />}
             {r.projectName || r.title}
           </div>
         </td>
@@ -357,7 +358,7 @@ export default function RequestsTablePage() {
             <>
               <button onClick={() => setDoneOpen(v => !v)}
                 className="flex items-center gap-1.5 text-sm font-medium text-gray-500 mt-8 mb-3 hover:text-gray-700">
-                <span className={`inline-block transition-transform ${doneOpen ? 'rotate-90' : ''}`}>▶</span>
+                <span className={`inline-block transition-transform ${doneOpen ? 'rotate-90' : ''}`}><Icon name="chevron-right" bare /></span>
                 已結案
                 <CountBadge count={done.length} tone="gray" />
               </button>
@@ -404,7 +405,7 @@ export default function RequestsTablePage() {
               )}
               <button onClick={() => setModalDeleteConfirm(true)}
                 className="text-sm text-red-500 hover:text-red-700 px-4 py-2 rounded-lg hover:bg-red-50">
-                🗑 刪除此需求
+                <Icon name="trash" />刪除此需求
               </button>
             </>
           )

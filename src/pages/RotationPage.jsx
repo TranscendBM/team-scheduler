@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { sortByNameOrder } from '../utils/peopleOrder'
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore'
@@ -157,9 +158,9 @@ export default function RotationPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <button onClick={() => setYear(y => y - 1)} className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50" aria-label="上一年">◀</button>
+            <button onClick={() => setYear(y => y - 1)} className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50" aria-label="上一年"><Icon name="chevron-left" bare /></button>
             <span className="text-base font-semibold text-gray-800 w-20 text-center">{year} 年</span>
-            <button onClick={() => setYear(y => y + 1)} className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50" aria-label="下一年">▶</button>
+            <button onClick={() => setYear(y => y + 1)} className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50" aria-label="下一年"><Icon name="chevron-right" bare /></button>
             {year !== Number(todayMonth.slice(0, 4)) && (
               <button onClick={() => setYear(Number(todayMonth.slice(0, 4)))} className="text-xs text-blue-500 hover:underline ml-1">回到今年</button>
             )}

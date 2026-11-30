@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from './Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { collection, addDoc, updateDoc, doc, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -227,7 +228,7 @@ export default function TradeshowEditModal({ project, people, rules, onClose, on
           <div className="border border-gray-200 rounded-lg overflow-hidden">
             <button type="button" onClick={() => setShowBudget(v => !v)}
               className="w-full flex items-center justify-between px-4 py-2.5 bg-gray-50 hover:bg-gray-100 text-sm font-medium text-gray-600 transition-colors">
-              <span>💰 預算與規格（選填）</span>
+              <span><Icon name="budget" />預算與規格（選填）</span>
               <span className="text-xs text-gray-500">{showBudget ? '收合 ▲' : '展開 ▼'}</span>
             </button>
             {showBudget && (

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import Icon from '../components/Icon'
 import { useAuth } from '../contexts/AuthContext'
 import transcendLogo from '../assets/transcend-logo.svg'
 
@@ -21,7 +22,7 @@ export default function LoginPage() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100">
         <div className="bg-white rounded-2xl shadow-lg p-10 w-full max-w-sm text-center">
-          <div className="text-5xl mb-4">🔒</div>
+          <div className="text-5xl mb-4"><Icon name="lock" bare /></div>
           <h1 className="text-xl font-bold text-gray-800 mb-2">帳號尚未開通</h1>
           <p className="text-gray-500 text-sm mb-1">你登入的帳號</p>
           <p className="text-gray-700 text-sm font-medium mb-6 break-all">{user.email}</p>

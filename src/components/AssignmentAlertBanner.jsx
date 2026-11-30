@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import Icon from './Icon'
 import { useNavigate } from 'react-router-dom'
 import { useNotifications } from '../contexts/NotificationsContext'
 
@@ -29,7 +30,7 @@ export default function AssignmentAlertBanner() {
     <div className="sticky top-0 z-20 bg-gray-50 px-4 pt-3 pb-1">
       <div role="alert" className="rounded-xl border-2 border-red-300 bg-red-50 shadow-sm px-4 py-3">
         <div className="flex items-center justify-between gap-3 mb-1.5">
-          <p className="text-sm font-bold text-red-700">🔔 你有 {count} 筆新發稿通知</p>
+          <p className="text-sm font-bold text-red-700"><Icon name="bell" />你有 {count} 筆新發稿通知</p>
           <button onClick={() => markAllSeen(alerts.map(a => a.id))}
             className="text-xs text-red-600 hover:underline shrink-0">全部知道了</button>
         </div>

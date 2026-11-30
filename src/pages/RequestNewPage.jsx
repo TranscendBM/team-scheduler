@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { useNavigate, useParams } from 'react-router-dom'
 import { collection, addDoc, updateDoc, getDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore'
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
@@ -222,7 +223,7 @@ export default function RequestNewPage() {
     return (
       <div className="p-4 sm:p-8">
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-8 text-center">
-          <div className="text-4xl mb-3">🔒</div>
+          <div className="text-4xl mb-3"><Icon name="lock" bare /></div>
           <p className="text-sm text-amber-700">{blocked}</p>
           <button onClick={() => navigate('/my-requests')}
             className="mt-4 text-sm text-blue-600 hover:underline">回我的需求</button>
@@ -235,7 +236,7 @@ export default function RequestNewPage() {
     return (
       <div className="p-4 sm:p-8">
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-8 text-center">
-          <div className="text-4xl mb-3">✅</div>
+          <div className="text-4xl mb-3"><Icon name="done" bare /></div>
           <h2 className="text-lg font-semibold text-emerald-800">{editId ? '需求已更新' : '需求已送出'}</h2>
           <p className="text-sm text-emerald-600 mt-1">狀態：待審核，正在前往「我的需求」…</p>
         </div>
@@ -259,7 +260,7 @@ export default function RequestNewPage() {
           <label className="flex items-center gap-2 text-sm text-gray-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 cursor-pointer">
             <input type="checkbox" checked={form.urgent || autoUrgent} disabled={autoUrgent}
               onChange={e => setForm(f => ({ ...f, urgent: e.target.checked }))} />
-            <span>🔥 急件</span>
+            <span><Icon name="flame" />急件</span>
             <span className="text-xs text-amber-600">
               {autoUrgent
                 ? `（發稿到交期僅 ${Math.max(gapDays, 0)} 天，不滿 ${URGENT_LEAD_DAYS} 天，系統已自動標示為急件）`
@@ -324,7 +325,7 @@ export default function RequestNewPage() {
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">上傳提案</label>
           <label className="flex items-center justify-center gap-2 border border-dashed border-gray-300 rounded-lg p-4 text-sm text-gray-500 bg-gray-50 hover:bg-gray-100 cursor-pointer transition-colors">
-            <span>📎 點此選擇檔案（可多選）</span>
+            <span><Icon name="clip" />點此選擇檔案（可多選）</span>
             <input type="file" multiple className="hidden"
               accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.key,.pages,.numbers,image/*"
               onChange={onFilesPicked} />
@@ -339,11 +340,11 @@ export default function RequestNewPage() {
                   <li key={attachmentKey(a)}
                     className={`flex items-center justify-between text-xs rounded-lg px-3 py-1.5 ${isRemoved ? 'bg-red-50 text-red-300' : 'bg-gray-100 text-gray-600'}`}>
                     {isRemoved ? (
-                      <span className="truncate line-through">📄 {a.name}（將於儲存後移除）</span>
+                      <span className="truncate line-through"><Icon name="file-text" />{a.name}（將於儲存後移除）</span>
                     ) : safeUrl ? (
-                      <a href={safeUrl} target="_blank" rel="noreferrer noopener" className="truncate hover:underline">📄 {a.name}（已上傳）</a>
+                      <a href={safeUrl} target="_blank" rel="noreferrer noopener" className="truncate hover:underline"><Icon name="file-text" />{a.name}（已上傳）</a>
                     ) : (
-                      <span className="truncate text-red-400" title="連結驗證失敗">📄 {a.name}（連結無效）</span>
+                      <span className="truncate text-red-400" title="連結驗證失敗"><Icon name="file-text" />{a.name}（連結無效）</span>
                     )}
                     {isRemoved ? (
                       <button type="button" onClick={() => restoreExisting(a)} className="text-blue-400 hover:text-blue-600 ml-2">復原</button>
@@ -355,7 +356,7 @@ export default function RequestNewPage() {
               })}
               {files.map(f => (
                 <li key={f.name} className="flex items-center justify-between text-xs bg-blue-50 text-blue-700 rounded-lg px-3 py-1.5">
-                  <span className="truncate">📄 {f.name}（{(f.size / 1024 / 1024).toFixed(2)}MB）</span>
+                  <span className="truncate"><Icon name="file-text" />{f.name}（{(f.size / 1024 / 1024).toFixed(2)}MB）</span>
                   <button type="button" onClick={() => removeFile(f.name)} className="text-blue-400 hover:text-red-500 ml-2">移除</button>
                 </li>
               ))}

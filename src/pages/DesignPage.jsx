@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { useSearchParams } from 'react-router-dom'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore'
@@ -219,7 +220,7 @@ export default function DesignPage() {
       <div className="flex-1 overflow-auto p-6">
         {filtered.length === 0 ? (
           <div className="flex items-center justify-center h-64 text-gray-500">
-            <div className="text-center"><div className="text-4xl mb-2">🎨</div><p>尚無設計專案，點擊「新增設計專案」開始</p></div>
+            <div className="text-center"><div className="text-4xl mb-2"><Icon name="palette" bare /></div><p>尚無設計專案，點擊「新增設計專案」開始</p></div>
           </div>
         ) : (
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto">
@@ -348,9 +349,9 @@ export default function DesignPage() {
                   {kvPreviewKickoff && (
                     <div className="bg-indigo-50 border border-indigo-100 rounded-lg px-4 py-3 text-sm space-y-1">
                       <p className="font-medium text-indigo-700 mb-1">自動計算預覽</p>
-                      <p className="text-indigo-600">📋 發稿（Kick off）：{kvPreviewKickoff}</p>
-                      <p className="text-indigo-600">🚀 發佈KV：{kvPreviewRelease}</p>
-                      <p className="text-indigo-600">🎯 節慶日期：{form.kvEventDate}</p>
+                      <p className="text-indigo-600"><Icon name="clipboard" />發稿（Kick off）：{kvPreviewKickoff}</p>
+                      <p className="text-indigo-600"><Icon name="rocket" />發佈KV：{kvPreviewRelease}</p>
+                      <p className="text-indigo-600"><Icon name="target" />節慶日期：{form.kvEventDate}</p>
                     </div>
                   )}
                   <div className="grid grid-cols-2 gap-3">

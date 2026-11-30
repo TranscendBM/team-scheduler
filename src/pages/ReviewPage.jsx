@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { sortByNameOrder } from '../utils/peopleOrder'
 import { collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore'
@@ -306,7 +307,7 @@ export default function ReviewPage() {
               <div className="flex items-start gap-3">
                 <div className="flex-1 min-w-0">
                   <p className="font-medium text-gray-800">
-                    {urgentInfo(r).urgent && <span className="text-red-500 mr-1">🔥</span>}
+                    {urgentInfo(r).urgent && <Icon name="flame" className="text-red-500" />}
                     {r.projectName || r.title}
                   </p>
                   <p className="text-xs text-gray-500 mt-1">
@@ -336,7 +337,7 @@ export default function ReviewPage() {
                       {similarPast && (
                         <div className="bg-indigo-50 border border-indigo-100 rounded-lg px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
                           <p className="text-xs text-indigo-700">
-                            💡 近期「{similarPast.projectName || similarPast.title}」是由 <b>{similarPastDesignerNames.join('、') || '—'}</b> 負責，建議可優先指派給同樣的設計師
+                            <Icon name="idea" />近期「{similarPast.projectName || similarPast.title}」是由 <b>{similarPastDesignerNames.join('、') || '—'}</b> 負責，建議可優先指派給同樣的設計師
                           </p>
                           {similarPastDesigners.length > 0 && (
                             <button onClick={() => setDraft(r.id, { designers: [...new Set([...d.designers, ...similarPastDesigners])] })}
@@ -403,7 +404,7 @@ export default function ReviewPage() {
                       </div>
                       {(r.ccPlanners?.length > 0) && <div>CC：{plannerNamesOf(r.ccPlanners).join('、')}</div>}
                       {r.reviewNote && <div>審核備註：{r.reviewNote}</div>}
-                      {r.comment && <div className="text-amber-700 bg-amber-50 rounded px-2 py-1 inline-block">📌 注意事項：{r.comment}</div>}
+                      {r.comment && <div className="text-amber-700 bg-amber-50 rounded px-2 py-1 inline-block"><Icon name="pin" />注意事項：{r.comment}</div>}
                       {r.rejectReason && <div className="text-red-500">駁回原因：{r.rejectReason}</div>}
                       {/* 事後編輯是 manager 專屬（firestore.rules 的 isManagerMetaEdit 沒開放給代理人），
                           代理人身分就不顯示這顆按鈕，不然點了也只會被規則擋掉 */}
@@ -450,7 +451,7 @@ export default function ReviewPage() {
         })}
         {shown.length === 0 && (
           <div className="text-center text-gray-500 text-sm py-12 bg-white rounded-xl border border-gray-100">
-            {tab === 'pending' ? '目前沒有待審核的需求 🎉' : '尚無需求'}
+            {tab === 'pending' ? <>目前沒有待審核的需求 <Icon name="party" bare /></> : '尚無需求'}
           </div>
         )}
       </div>
@@ -460,7 +461,7 @@ export default function ReviewPage() {
           不用切去別頁查。lg 以上跟左側清單並排、sticky 在畫面上；再窄的螢幕退回堆疊在下方 */}
       <div className="w-full lg:w-80 shrink-0 lg:sticky lg:top-6">
         <div className="bg-white rounded-xl border border-gray-200 p-4">
-          <p className="text-sm font-semibold text-gray-700">👥 設計師工作量</p>
+          <p className="text-sm font-semibold text-gray-700"><Icon name="users" />設計師工作量</p>
           {/* 算法(見 utils/designerLoad.js)：只計已發稿、設計中；設計確認中是在等對方確認，不計入；★ 重要案件加乘 */}
           <p className="text-xs text-gray-500 mt-0.5 mb-3">不含設計確認中{isManager ? `；★ 重要案件以 ${STAR_WEIGHT} 件計` : ''}</p>
           {designers.length === 0 ? (

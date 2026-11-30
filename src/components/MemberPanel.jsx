@@ -10,7 +10,6 @@ import { statusMeta } from '../utils/requestConstants'
 
 const GRAY = '#86868b'
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", "Microsoft JhengHei", sans-serif'
-const MAX_CATEGORIES = 14
 
 function Section({ title, hint, children }) {
   return (
@@ -28,12 +27,12 @@ const Chip = ({ children }) => (
 )
 
 // 工作室點選某位同事後的面板：手機是從底部滑出的抽屜，桌面是右側的寬面板。
-// 內容：可旋轉的 3D 角色(這時才載入模型)、友善狀態、負責範圍(設計師=產品分類、Planner=地區)、
+// 內容：可旋轉的 3D 角色(這時才載入模型)、友善狀態、負責範圍(只有 Planner 的地區；設計師的產品線負責人不放在這裡)、
 // 近期行程(休息/出差/外出)、他近期負責的工作(進行中與即將開始，含職務與地點)、設計輪值、標了星號的客製化需求(只有主管看得到)、
 // 新品上官網(設計師)、專案紀念章(全部，不顯示總數)。
 // 用 portal 掛在 body 底下，不受毛玻璃卡片的 backdrop-filter 影響。
 export default function MemberPanel({ person, items, modelUrl, presence, badges, extra = {}, onClose }) {
-  const { today, contactEmail, schedule = [], categories = [], newProducts = [], regions = [], rotation = [], starred = [], newProductsAll = false } = extra
+  const { today, contactEmail, schedule = [], newProducts = [], regions = [], rotation = [], starred = [], newProductsAll = false } = extra
   const [failedUrl, setFailedUrl] = useState('')
   // 載入失敗時留一筆主控台紀錄(網址)，面板上也會直接說明原因，不再只是安靜地退回圓圈
   const failModel = useCallback(() => { console.warn('部門工作室：3D 角色載入失敗', modelUrl); setFailedUrl(modelUrl) }, [modelUrl])
@@ -52,7 +51,8 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
   const ongoing = items.filter(i => i.ongoing)
   const upcoming = items.filter(i => !i.ongoing)
   const isDesigner = person.role === 'designer'
-  const hasScope = (isDesigner && categories.length > 0) || (!isDesigner && regions.length > 0)
+  // 設計師的產品線負責人資料不放在面板裡(看產品線負責設計師頁)；只有 Planner 顯示負責地區
+  const hasScope = !isDesigner && regions.length > 0
 
   return createPortal(
     <div className="fixed inset-0 z-[60]" role="dialog" aria-modal="true" aria-label={`${person.name}的資料`} style={{ fontFamily: FONT }}>
@@ -91,14 +91,9 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
           </div>
 
           {hasScope && (
-            <Section title="負責範圍" hint={isDesigner ? '產品線負責人' : '負責地區'}>
+            <Section title="負責範圍" hint="負責地區">
               <div className="flex flex-wrap gap-1.5 mt-2.5">
-                {isDesigner
-                  ? categories.slice(0, MAX_CATEGORIES).map(c => <Chip key={c.id}>{c.text}</Chip>)
-                  : regions.map(r => <Chip key={r}>{r}</Chip>)}
-                {isDesigner && categories.length > MAX_CATEGORIES && (
-                  <span className="text-xs self-center" style={{ color: GRAY }}>另有 {categories.length - MAX_CATEGORIES} 項</span>
-                )}
+                {regions.map(r => <Chip key={r}>{r}</Chip>)}
               </div>
             </Section>
           )}

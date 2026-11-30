@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import Icon from './Icon'
 import { collection, addDoc, updateDoc, doc, serverTimestamp } from 'firebase/firestore'
 import { db } from '../firebase'
 import { REGIONS, DOC_TYPES } from '../utils/requestConstants'
@@ -83,7 +84,7 @@ export default function SelfRequestModal({ request, email, designerName, onClose
 
           <label className="flex items-center gap-2 text-sm text-gray-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 cursor-pointer">
             <input type="checkbox" checked={form.urgent || autoUrgent} disabled={autoUrgent} onChange={e => setForm(f => ({ ...f, urgent: e.target.checked }))} />
-            <span>🔥 急件</span>
+            <span><Icon name="flame" />急件</span>
             {autoUrgent && <span className="text-xs text-amber-600">（發稿到交期不滿 {URGENT_LEAD_DAYS} 天，自動標示）</span>}
           </label>
 

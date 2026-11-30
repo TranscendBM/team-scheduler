@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { sortByNameOrder } from '../utils/peopleOrder'
 import { collection, onSnapshot } from 'firebase/firestore'
@@ -132,7 +133,7 @@ export default function RequestsDashboardPage() {
                 {waiting > 0 && <p className="text-note text-gray-400 mt-1">另有 {waiting} 件設計確認中(不計入)</p>}
                 {nps.length > 0 && (
                   <p className="text-xs text-blue-700 mt-1" title={nps.map(p => `${p.model}(${stageMeta(p.stage).label})`).join(' / ')}>
-                    🆕 新品 {nps.length} 項
+                    <Icon name="new-product" />新品 {nps.length} 項
                   </p>
                 )}
               </div>
@@ -150,7 +151,7 @@ export default function RequestsDashboardPage() {
                     }`}
                     style={{ left: `${b.left}%`, width: `${b.width}%`, top: `${8 + i * 24}px` }}
                     title={`${b.r.projectName} · 交期 ${b.r.dueDate || '未定'}`}>
-                    {b.r.important ? '★' : ''}{urgentInfo(b.r).urgent ? '🔥' : ''}{b.r.projectName}
+                    {b.r.important ? '★' : ''}{urgentInfo(b.r).urgent && <Icon name="flame" />}{b.r.projectName}
                   </button>
                 ))}
                 {bars.length > 0 && <div style={{ height: `${bars.length * 24}px` }} />}

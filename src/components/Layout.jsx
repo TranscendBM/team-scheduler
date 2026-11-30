@@ -1,9 +1,6 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import {
-  Home, BarChart3, TrendingUp, ClipboardList, Users, FilePlus2, FileText,
-  FolderOpen, Scale, LineChart, Calendar, Umbrella, Car, Settings, PartyPopper,
-  Award, Palette, Shield, PackagePlus, UserCheck, CalendarClock, Sigma,
-} from 'lucide-react'
+import { Shield } from 'lucide-react'
+import { NAV_ICONS } from './navIcons'
 import { useAuth } from '../contexts/AuthContext'
 import { usePermissions } from '../contexts/PermissionsContext'
 import { useNotifications } from '../contexts/NotificationsContext'
@@ -13,35 +10,6 @@ import AssignmentAlertBanner from './AssignmentAlertBanner'
 import { CelebrationProvider, CelebrationToggle } from './Celebration'
 
 const ROLE_LABELS = { manager: '主管', designer: '設計師', planner: 'Planner', requester: '申請人' }
-
-// 側邊選單改用單色線稿 icon(lucide-react)取代原本的彩色 emoji——顏色一律用 currentColor
-// 跟著 NavLink 的文字顏色走(未選取灰色、選取藍色)，不額外指定 stroke 顏色。
-// key 對應 utils/pages.js 的 PAGES[].key，這裡只影響側邊選單的顯示，不改動 pages.js
-// 本身的資料(PermissionsPage.jsx 的權限矩陣仍沿用原本的 emoji，不在這次異動範圍)。
-const NAV_ICONS = {
-  'my-dashboard': Home,
-  gantt: BarChart3,
-  'tradeshow-analysis': TrendingUp,
-  'tradeshow-list': ClipboardList,
-  'tradeshow-assignments': Users,
-  'request/new': FilePlus2,
-  'my-requests': FileText,
-  requests: FolderOpen,
-  review: Scale,
-  dashboard: LineChart,
-  'requests-stats': Sigma,
-  calendar: Calendar,
-  leave: Umbrella,
-  outings: Car,
-  'new-products': PackagePlus,
-  'product-line-owners': UserCheck,
-  people: Users,
-  settings: Settings,
-  'projects-event': PartyPopper,
-  'projects-award': Award,
-  'projects-design': Palette,
-  'projects-rotation': CalendarClock,
-}
 
 // 系統管理頁（固定僅 manager）。使用者管理已併入「人員管理」，不再獨立列出
 const ADMIN_ITEMS = [

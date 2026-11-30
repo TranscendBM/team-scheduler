@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from './Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { useSearchParams } from 'react-router-dom'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore'
@@ -159,7 +160,7 @@ export default function SimpleProjectPage({ type, typeLabel, subtypeOptions, sub
       <div className="flex-1 overflow-auto p-6">
         {filtered.length === 0 ? (
           <div className="flex items-center justify-center h-64 text-gray-500">
-            <div className="text-center"><div className="text-4xl mb-2">📋</div><p>尚無{typeLabel}，點擊「新增{typeLabel}」開始</p></div>
+            <div className="text-center"><div className="text-4xl mb-2"><Icon name="clipboard" bare /></div><p>尚無{typeLabel}，點擊「新增{typeLabel}」開始</p></div>
           </div>
         ) : (
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto">
@@ -214,7 +215,7 @@ export default function SimpleProjectPage({ type, typeLabel, subtypeOptions, sub
                       {ceremony && (
                         <td className={`px-3 py-2 whitespace-nowrap ${expired ? 'text-gray-500' : 'text-gray-600'}`}>
                           {p.ceremonyDate ? `${p.ceremonyDate}${p.ceremonyTime ? ' ' + p.ceremonyTime : ''}` : '—'}
-                          {p.ceremonyDate && p.ceremonyNotifiedFor === p.ceremonyDate && <span className="ml-1 text-xs text-emerald-600" title="已寄提醒信給負責人與主管">✉️ 已通知</span>}
+                          {p.ceremonyDate && p.ceremonyNotifiedFor === p.ceremonyDate && <span className="ml-1 text-xs text-emerald-600" title="已寄提醒信給負責人與主管"><Icon name="mail" />已通知</span>}
                         </td>
                       )}
                       <td className={`px-3 py-2 ${expired ? 'text-gray-500' : 'text-gray-600'}`}>{p.location || '—'}</td>

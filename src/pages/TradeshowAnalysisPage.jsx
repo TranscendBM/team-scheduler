@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { collection, onSnapshot, doc, setDoc, updateDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -488,23 +489,23 @@ export default function TradeshowAnalysisPage() {
       {/* 各分公司目標達成率 */}
       <div id="sec-targets" className="scroll-mt-14 bg-white rounded-xl border border-gray-200 p-5 mb-6">
         <div className="flex items-start justify-between gap-3 mb-1">
-          <p className="text-sm font-semibold text-gray-700">🎯 {year} 年各分公司目標與達成率</p>
+          <p className="text-sm font-semibold text-gray-700"><Icon name="target" />{year} 年各分公司目標與達成率</p>
           <div className="flex flex-wrap justify-end gap-2">
             {isManager && (
               <button onClick={() => setEditingTargets(true)}
                 className="text-xs px-2.5 py-1 rounded-full border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100">
-                ✏️ 編輯年度目標
+                <Icon name="pencil" />編輯年度目標
               </button>
             )}
             {officeTargetRows.length > 0 && (
               <>
                 <button onClick={handleCopyTargetTable}
                   className="text-xs px-2.5 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50">
-                  {copyState === 'copied' ? '已複製' : copyState === 'error' ? '複製失敗' : '📋 複製表格（可貼到 PPT）'}
+                  {copyState === 'copied' ? '已複製' : copyState === 'error' ? '複製失敗' : <><Icon name="clipboard" />複製表格（可貼到 PPT）</>}
                 </button>
                 <button onClick={handleCopyTargetChart}
                   className="text-xs px-2.5 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50">
-                  {chartCopyState === 'copied' ? '已複製' : chartCopyState === 'error' ? '複製失敗' : '📊 複製長條圖（可貼到 PPT）'}
+                  {chartCopyState === 'copied' ? '已複製' : chartCopyState === 'error' ? '複製失敗' : <><Icon name="chart" />複製長條圖（可貼到 PPT）</>}
                 </button>
               </>
             )}
@@ -564,7 +565,7 @@ export default function TradeshowAnalysisPage() {
       {/* 月份分布 */}
       <div id="sec-months" className="scroll-mt-14 bg-white rounded-xl border border-gray-200 p-5 mb-6">
         <div className="flex items-start justify-between gap-3 mb-1">
-          <p className="text-sm font-semibold text-gray-700">📅 月份分布（依開始日期）</p>
+          <p className="text-sm font-semibold text-gray-700"><Icon name="calendar" />月份分布（依開始日期）</p>
           <span className="text-xs text-gray-500 shrink-0">{monthRegionLabel}：共 {byMonth.reduce((a, b) => a + b, 0)} 場</span>
         </div>
         <RegionFilter value={monthRegion} onChange={setMonthRegion} plannerMap={plannerMap} people={people} />
@@ -582,7 +583,7 @@ export default function TradeshowAnalysisPage() {
 
       {/* 各地區費用比較 */}
       <div id="sec-region-cost" className="scroll-mt-14 bg-white rounded-xl border border-gray-200 p-5 mb-6">
-        <p className="text-sm font-semibold text-gray-700 mb-1">🌏 各地區費用比較（依 Office，USD）</p>
+        <p className="text-sm font-semibold text-gray-700 mb-1"><Icon name="globe" />各地區費用比較（依 Office，USD）</p>
         <p className="text-xs text-gray-500 mb-3">各分公司當年度「所有秀展」的攤位租金＋裝潢費用＋PR 費用加總</p>
         <RegionFilter value={costRegion} onChange={setCostRegion} plannerMap={plannerMap} people={people} />
         {officeRows.length === 0 ? (
@@ -615,11 +616,11 @@ export default function TradeshowAnalysisPage() {
       {/* 各分公司平均單一攤位租金 */}
       <div id="sec-booth-rent" className="scroll-mt-14 bg-white rounded-xl border border-gray-200 p-5 mb-6">
         <div className="flex items-start justify-between gap-3 mb-1">
-          <p className="text-sm font-semibold text-gray-700">🧱 各分公司平均單一攤位租金（USD）</p>
+          <p className="text-sm font-semibold text-gray-700"><Icon name="brick" />各分公司平均單一攤位租金（USD）</p>
           {booth.rows.length > 0 && (
             <button onClick={handleCopyBoothTable}
               className="text-xs px-2.5 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50 shrink-0">
-              {boothCopyState === 'copied' ? '已複製' : boothCopyState === 'error' ? '複製失敗' : '📋 複製表格（可貼到 Word / Outlook）'}
+              {boothCopyState === 'copied' ? '已複製' : boothCopyState === 'error' ? '複製失敗' : <><Icon name="clipboard" />複製表格（可貼到 Word / Outlook）</>}
             </button>
           )}
         </div>
@@ -654,7 +655,7 @@ export default function TradeshowAnalysisPage() {
 
       {/* 各分公司平均 PR 費用比較 */}
       <div id="sec-avg-pr" className="scroll-mt-14 bg-white rounded-xl border border-gray-200 p-5 mb-6">
-        <p className="text-sm font-semibold text-gray-700 mb-1">📣 各分公司平均 PR 費用比較（USD）</p>
+        <p className="text-sm font-semibold text-gray-700 mb-1"><Icon name="megaphone" />各分公司平均 PR 費用比較（USD）</p>
         <p className="text-xs text-gray-500 mb-3">每個分公司「平均每場」PR 預算，只計入已填 PR 費用的場次</p>
         <RegionFilter value={prRegion} onChange={setPrRegion} plannerMap={plannerMap} people={people} />
         {avgPrRows.length === 0 ? (
@@ -679,11 +680,11 @@ export default function TradeshowAnalysisPage() {
       {/* 攤位形式統計 */}
       <div id="sec-booth-format" className="scroll-mt-14 bg-white rounded-xl border border-gray-200 p-5 mb-6">
         <div className="flex items-start justify-between gap-3 mb-1">
-          <p className="text-sm font-semibold text-gray-700">🏗️ 攤位形式統計（Show Kit／標準／特裝，依分公司）</p>
+          <p className="text-sm font-semibold text-gray-700"><Icon name="hard-hat" />攤位形式統計（Show Kit／標準／特裝，依分公司）</p>
           {formatTable.rows.length > 0 && (
             <button onClick={() => copyCrosstab(`${year} 年各分公司攤位形式場數`, formatTable, '依秀展資料的「攤位形式」欄位統計場數；沒填的歸「未填」。', setFormatCopyState)}
               className="text-xs px-2.5 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50 shrink-0">
-              {formatCopyState === 'copied' ? '已複製' : formatCopyState === 'error' ? '複製失敗' : '📋 複製表格（可貼到 Word / Outlook）'}
+              {formatCopyState === 'copied' ? '已複製' : formatCopyState === 'error' ? '複製失敗' : <><Icon name="clipboard" />複製表格（可貼到 Word / Outlook）</>}
             </button>
           )}
         </div>
@@ -694,11 +695,11 @@ export default function TradeshowAnalysisPage() {
       {/* 攤位大小(數量)比較 */}
       <div id="sec-booth-count" className="scroll-mt-14 bg-white rounded-xl border border-gray-200 p-5 mb-6">
         <div className="flex items-start justify-between gap-3 mb-1">
-          <p className="text-sm font-semibold text-gray-700">📐 攤位大小數量比較（1 個／2 個／3 個…，依分公司）</p>
+          <p className="text-sm font-semibold text-gray-700"><Icon name="ruler" />攤位大小數量比較（1 個／2 個／3 個…，依分公司）</p>
           {sizeTable.rows.length > 0 && (
             <button onClick={() => copyCrosstab(`${year} 年各分公司攤位數量場數`, sizeTable, '依秀展資料的「攤位數量」欄位分組統計場數；沒填的歸「未填」。', setSizeCopyState)}
               className="text-xs px-2.5 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50 shrink-0">
-              {sizeCopyState === 'copied' ? '已複製' : sizeCopyState === 'error' ? '複製失敗' : '📋 複製表格（可貼到 Word / Outlook）'}
+              {sizeCopyState === 'copied' ? '已複製' : sizeCopyState === 'error' ? '複製失敗' : <><Icon name="clipboard" />複製表格（可貼到 Word / Outlook）</>}
             </button>
           )}
         </div>

@@ -19,39 +19,39 @@ export const GROUPS = [
 
 export const PAGES = [
   // ── 總覽：個人儀表板（登入時的重點資訊）+ 甘特圖（planner/設計師工作排程）──
-  { key: 'my-dashboard', path: '/dashboard-me', label: '我的儀表板', icon: '🏠', group: 'overview', defaults: { designer: true, planner: true, requester: true } },
+  { key: 'my-dashboard', path: '/dashboard-me', label: '我的儀表板', group: 'overview', defaults: { designer: true, planner: true, requester: true } },
   // 部門工作室：全部組員的角色、近期工作與專案紀念章(設計師、Planner 預設可見；他部門申請人看不到)
   // manager 專用：判斷團隊人力狀況，且非 manager 角色讀 requests 全表本來就會被 Firestore 規則整體拒絕（見檔頭說明）
-  { key: 'gantt', path: '/gantt', label: '甘特圖', icon: '📊', group: 'overview', fixed: 'manager' },
+  { key: 'gantt', path: '/gantt', label: '甘特圖', group: 'overview', fixed: 'manager' },
 
   // ── 秀展（獨立於排程管理之外，秀展是主要業務）──
-  { key: 'tradeshow-analysis',    path: '/tradeshow-analysis',    label: '秀展分析',       icon: '📈', group: 'tradeshow', defaults: { designer: true,  planner: false } },
-  { key: 'tradeshow-list',        path: '/tradeshow-list',        label: '展覽列表',       icon: '📋', group: 'tradeshow', defaults: { designer: true,  planner: true } },
-  { key: 'tradeshow-assignments', path: '/tradeshow-assignments', label: '負責人與設計師管理', icon: '👥', group: 'tradeshow', fixed: 'manager' },
+  { key: 'tradeshow-analysis',    path: '/tradeshow-analysis',    label: '秀展分析',       group: 'tradeshow', defaults: { designer: true,  planner: false } },
+  { key: 'tradeshow-list',        path: '/tradeshow-list',        label: '展覽列表',       group: 'tradeshow', defaults: { designer: true,  planner: true } },
+  { key: 'tradeshow-assignments', path: '/tradeshow-assignments', label: '負責人與設計師管理', group: 'tradeshow', fixed: 'manager' },
 
-  { key: 'request/new', path: '/request/new', label: '提交需求', icon: '📝', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
-  { key: 'my-requests', path: '/my-requests', label: '我的需求', icon: '📄', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
-  { key: 'requests',    path: '/requests',    label: '需求總表', icon: '🗂️', group: 'requests', defaults: { designer: true, planner: true } },
-  { key: 'review',      path: '/review',      label: '需求審核', icon: '⚖️', group: 'requests', fixed: 'manager' },
-  { key: 'dashboard',   path: '/dashboard',   label: '設計師儀表板', icon: '📈', group: 'requests', fixed: 'manager' },
-  { key: 'requests-stats', path: '/requests-stats', label: '發稿統計', icon: '🧮', group: 'requests', fixed: 'manager' },
+  { key: 'request/new', path: '/request/new', label: '提交需求', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
+  { key: 'my-requests', path: '/my-requests', label: '我的需求', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
+  { key: 'requests',    path: '/requests',    label: '需求總表', group: 'requests', defaults: { designer: true, planner: true } },
+  { key: 'review',      path: '/review',      label: '需求審核', group: 'requests', fixed: 'manager' },
+  { key: 'dashboard',   path: '/dashboard',   label: '設計師儀表板', group: 'requests', fixed: 'manager' },
+  { key: 'requests-stats', path: '/requests-stats', label: '發稿統計', group: 'requests', fixed: 'manager' },
   // 新品上官網進度追蹤：planner 負責更新進度，所以 planner 預設可見(寫入權限見 firestore.rules newProducts)
-  { key: 'new-products', path: '/new-products', label: '新品上官網', icon: '🆕', group: 'website', defaults: { designer: true, planner: true } },
+  { key: 'new-products', path: '/new-products', label: '新品上官網', group: 'website', defaults: { designer: true, planner: true } },
   // 各產品線(官網分類)由哪位設計師負責；所有人可看，只有 manager 能編輯(見 firestore.rules productLineOwners)
-  { key: 'product-line-owners', path: '/product-line-owners', label: '產品線負責人', icon: '🧑‍🎨', group: 'website', defaults: { designer: true, planner: true } },
-  { key: 'calendar',    path: '/calendar',    label: '日曆',     icon: '📅', group: 'schedule', defaults: { designer: true,  planner: false } },
-  { key: 'leave',       path: '/leave',       label: '休假預排', icon: '🏖️', group: 'schedule', defaults: { designer: true,  planner: false } },
-  { key: 'outings',     path: '/outings',     label: '外出通知', icon: '🚗', group: 'schedule', defaults: { designer: true,  planner: false } },
-  { key: 'people',      path: '/people',      label: '人員管理', icon: '👥', group: 'schedule', defaults: { designer: true,  planner: false } },
-  { key: 'settings',    path: '/settings',    label: '里程碑設定', icon: '⚙️', group: 'schedule', defaults: { designer: false, planner: false } },
+  { key: 'product-line-owners', path: '/product-line-owners', label: '產品線負責人', group: 'website', defaults: { designer: true, planner: true } },
+  { key: 'calendar',    path: '/calendar',    label: '日曆',     group: 'schedule', defaults: { designer: true,  planner: false } },
+  { key: 'leave',       path: '/leave',       label: '休假預排', group: 'schedule', defaults: { designer: true,  planner: false } },
+  { key: 'outings',     path: '/outings',     label: '外出通知', group: 'schedule', defaults: { designer: true,  planner: false } },
+  { key: 'people',      path: '/people',      label: '人員管理', group: 'schedule', defaults: { designer: true,  planner: false } },
+  { key: 'settings',    path: '/settings',    label: '里程碑設定', group: 'schedule', defaults: { designer: false, planner: false } },
 
   // ── 專案管理（活動/報獎/設計 各自獨立維護）──
-  { key: 'projects-event',  path: '/projects/event',  label: '活動', icon: '🎉', group: 'projects', defaults: { designer: true, planner: false } },
-  { key: 'projects-award',  path: '/projects/award',  label: '報獎', icon: '🏆', group: 'projects', defaults: { designer: true, planner: false } },
-  { key: 'projects-design', path: '/projects/design', label: '設計', icon: '🎨', group: 'projects', defaults: { designer: true, planner: false } },
+  { key: 'projects-event',  path: '/projects/event',  label: '活動', group: 'projects', defaults: { designer: true, planner: false } },
+  { key: 'projects-award',  path: '/projects/award',  label: '報獎', group: 'projects', defaults: { designer: true, planner: false } },
+  { key: 'projects-design', path: '/projects/design', label: '設計', group: 'projects', defaults: { designer: true, planner: false } },
   // 每月輪值的設計師(Transcend Info / IG / 工控 DM)；設計師可看，只有 manager 能編輯(見 firestore.rules designRotations)
   // 已整合成「設計」頁的「輪值」分頁(側邊欄不另列入口，但權限仍可在「權限設定」單獨調整)
-  { key: 'projects-rotation', path: '/projects/design?tab=rotation', label: '設計 › 輪值分頁', icon: '🔄', group: 'projects', hideInNav: true, defaults: { designer: true, planner: false } },
+  { key: 'projects-rotation', path: '/projects/design?tab=rotation', label: '設計 › 輪值分頁', group: 'projects', hideInNav: true, defaults: { designer: true, planner: false } },
 ]
 
 export const PAGE_BY_KEY = Object.fromEntries(PAGES.map(p => [p.key, p]))

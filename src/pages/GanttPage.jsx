@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
+import Icon from '../components/Icon'
 import { comparePeople } from '../utils/peopleOrder'
 import { useNavigate } from 'react-router-dom'
 import { collection, onSnapshot, doc, getDoc } from 'firebase/firestore'
@@ -290,7 +291,7 @@ export default function GanttPage() {
             <div className="relative">
               <button onClick={() => setShowOverloadPanel(v => !v)}
                 className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm font-medium bg-red-50 text-red-700 border border-red-200 hover:bg-red-100">
-                ⚠️ {overloaded.length} 位過載
+                <Icon name="warning" />{overloaded.length} 位過載
               </button>
               {showOverloadPanel && (
                 <>
@@ -351,7 +352,7 @@ export default function GanttPage() {
         {filteredPeople.length === 0 ? (
           <div className="flex items-center justify-center h-full text-gray-500">
             <div className="text-center">
-              <div className="text-4xl mb-2">👥</div>
+              <div className="text-4xl mb-2"><Icon name="users" bare /></div>
               <p>尚未新增人員</p>
             </div>
           </div>
@@ -396,7 +397,7 @@ export default function GanttPage() {
                       <p className="text-base font-semibold text-gray-800 truncate flex items-center gap-1">
                         {person.name}
                         {peakBusy >= OVERLOAD_THRESHOLD && (
-                          <span title={`本期最多同時 ${peakBusy} 件`} className="text-red-500 text-sm leading-none">⚠️</span>
+                          <span title={`本期最多同時 ${peakBusy} 件`} className="text-red-500 text-sm leading-none"><Icon name="warning" bare /></span>
                         )}
                       </p>
                       <p className="text-xs text-gray-500">{person.role === 'designer' ? '設計師' : 'Planner'}</p>

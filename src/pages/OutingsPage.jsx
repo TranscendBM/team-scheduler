@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -161,7 +162,7 @@ export default function OutingsPage() {
               {isExpired && <span className="text-xs text-gray-500">已過期</span>}
               {!outing.personEmail && (
                 <span className="text-xs text-amber-600" title="這位成員沒有登記公司信箱，前一天提醒信將只會寄給主管">
-                  ⚠️ 無法通知本人
+                  <Icon name="warning" />無法通知本人
                 </span>
               )}
             </div>
@@ -201,7 +202,7 @@ export default function OutingsPage() {
           )}
           <button onClick={() => setShowExportModal(true)} disabled={baseFiltered.length === 0}
             className="flex items-center gap-1.5 bg-white border border-gray-200 text-gray-600 px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">
-            📋 匯出文字
+            <Icon name="clipboard" />匯出文字
           </button>
           {isManager && (
             <button onClick={openCreate}
@@ -217,7 +218,7 @@ export default function OutingsPage() {
         {monthKeys.length === 0 ? (
           <div className="flex items-center justify-center h-64 text-gray-500">
             <div className="text-center">
-              <div className="text-4xl mb-2">🚗</div>
+              <div className="text-4xl mb-2"><Icon name="car" bare /></div>
               <p>尚無外出記錄</p>
             </div>
           </div>

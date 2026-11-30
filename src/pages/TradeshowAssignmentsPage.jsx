@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { collection, onSnapshot, doc, updateDoc, setDoc } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -113,7 +114,7 @@ export default function TradeshowAssignmentsPage() {
   if (!isManager) {
     return (
       <div className="flex items-center justify-center h-64 text-gray-500">
-        <div className="text-center"><div className="text-4xl mb-2">🔒</div><p>只有主管可以管理指派</p></div>
+        <div className="text-center"><div className="text-4xl mb-2"><Icon name="lock" bare /></div><p>只有主管可以管理指派</p></div>
       </div>
     )
   }
@@ -132,7 +133,7 @@ export default function TradeshowAssignmentsPage() {
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 mb-5">
         <div className="flex items-start justify-between gap-3 mb-2">
           <div>
-            <p className="text-sm font-semibold text-gray-700">🌏 {year} 年地區 Planner</p>
+            <p className="text-sm font-semibold text-gray-700"><Icon name="globe" />{year} 年地區 Planner</p>
             <p className="text-xs text-gray-500">點姓名切換。每年可以不同（HQ 每年都可能換人）；沒特別設定的地區，預設 {Object.entries(DEFAULT_PLANNER_NAMES).map(([k, v]) => `${REGIONS.find(r => r.key === k).label} ${v.join('/')}`).join('、')}。秀展分析頁會依這裡顯示各地區 Planner。</p>
           </div>
           <button onClick={applyRegionPlanners} disabled={missingShows.length === 0 || busy === 'apply-region'}

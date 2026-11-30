@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import Icon from '../components/Icon'
 import { Link } from 'react-router-dom'
 import { collection, onSnapshot, query, where, doc } from 'firebase/firestore'
 import { db } from '../firebase'
@@ -35,7 +36,7 @@ function addDaysStr(days) { return addDays(todayStr(), days) }
 function projectBlock(icon, label, list, linkTo, emptyText) {
   return (
     <div key={label} className="bg-white rounded-xl border border-gray-200 p-5">
-      <p className="text-sm font-semibold text-gray-700 mb-3">{icon} {label}</p>
+      <p className="text-sm font-semibold text-gray-700 mb-3"><Icon name={icon} />{label}</p>
       {list.length === 0 ? (
         <p className="text-sm text-gray-500 py-4 text-center">{emptyText}</p>
       ) : (
@@ -267,7 +268,7 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
         <div className="bg-white rounded-xl border border-gray-200 p-5">
           <div className="flex items-center justify-between mb-3">
-            <p className="text-sm font-semibold text-gray-700">🎪 進行中的秀展</p>
+            <p className="text-sm font-semibold text-gray-700"><Icon name="tent" />進行中的秀展</p>
             <Link to="/tradeshow-list" className="text-xs text-blue-500 hover:underline">查看全部 →</Link>
           </div>
           {ongoingShows.length === 0 ? (
@@ -289,7 +290,7 @@ export default function DashboardPage() {
 
         <div className="bg-white rounded-xl border border-gray-200 p-5">
           <div className="flex items-center justify-between mb-3">
-            <p className="text-sm font-semibold text-gray-700">📅 未來三個月即將開展</p>
+            <p className="text-sm font-semibold text-gray-700"><Icon name="calendar" />未來三個月即將開展</p>
             <Link to="/tradeshow-list" className="text-xs text-blue-500 hover:underline">查看展覽列表 →</Link>
           </div>
           {upcomingShows.length === 0 ? (
@@ -312,7 +313,7 @@ export default function DashboardPage() {
 
       {/* 專案項目（活動/報獎/設計） */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
-        <p className="text-sm font-semibold text-gray-700 mb-3">📁 我近期要負責的專案項目</p>
+        <p className="text-sm font-semibold text-gray-700 mb-3"><Icon name="folder" />我近期要負責的專案項目</p>
         {myProjects.length === 0 ? (
           <p className="text-sm text-gray-500 py-4 text-center">目前沒有你負責的活動／報獎／設計項目</p>
         ) : (
@@ -342,7 +343,7 @@ export default function DashboardPage() {
           <NewProductPipeline products={activeNewProducts} today={npToday} />
           <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
             <div className="flex items-center justify-between mb-3">
-              <p className="text-sm font-semibold text-gray-700">🎪 近三個月的秀展清單</p>
+              <p className="text-sm font-semibold text-gray-700"><Icon name="tent" />近三個月的秀展清單</p>
               <Link to="/tradeshow-list" className="text-xs text-blue-500 hover:underline">查看全部 →</Link>
             </div>
             {companyUpcomingShows.length === 0 ? (
@@ -380,14 +381,14 @@ export default function DashboardPage() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            {projectBlock('🎉', '活動', companyEvents, '/projects/event', '未來三個月沒有活動項目')}
-            {projectBlock('🏆', '報獎', companyAwards, '/projects/award', '未來三個月沒有報獎項目')}
-            {projectBlock('🎨', '設計', companyDesigns, '/projects/design', '未來三個月沒有設計項目')}
+            {projectBlock('party', '活動', companyEvents, '/projects/event', '未來三個月沒有活動項目')}
+            {projectBlock('award', '報獎', companyAwards, '/projects/award', '未來三個月沒有報獎項目')}
+            {projectBlock('palette', '設計', companyDesigns, '/projects/design', '未來三個月沒有設計項目')}
           </div>
 
           <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
             <div className="flex items-center justify-between mb-3">
-              <p className="text-sm font-semibold text-gray-700">🏖️ 未來一個月的休假預排</p>
+              <p className="text-sm font-semibold text-gray-700"><Icon name="leave" />未來一個月的休假預排</p>
               <Link to="/leave" className="text-xs text-blue-500 hover:underline">查看全部 →</Link>
             </div>
             {upcomingLeaves.length === 0 ? (
@@ -416,7 +417,7 @@ export default function DashboardPage() {
       {(role === 'planner' || role === 'requester') && (
         <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
           <div className="flex items-center justify-between mb-3">
-            <p className="text-sm font-semibold text-gray-700">📝 我近期提交的發稿需求</p>
+            <p className="text-sm font-semibold text-gray-700"><Icon name="file-pen" />我近期提交的發稿需求</p>
             <Link to="/my-requests" className="text-xs text-blue-500 hover:underline">查看全部 →</Link>
           </div>
           {myRequests.length === 0 ? (
@@ -443,7 +444,7 @@ export default function DashboardPage() {
       {role === 'designer' && (
         <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
           <div className="flex items-center justify-between mb-3">
-            <p className="text-sm font-semibold text-gray-700">🎨 我負責的發稿（待開始／設計中／確認中）</p>
+            <p className="text-sm font-semibold text-gray-700"><Icon name="palette" />我負責的發稿（待開始／設計中／確認中）</p>
             <Link to="/requests" className="text-xs text-blue-500 hover:underline">查看總表 →</Link>
           </div>
           {assignedRequests.length === 0 ? (
@@ -457,7 +458,7 @@ export default function DashboardPage() {
                     className="w-full flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-gray-50 transition-colors text-left">
                     <span className={`w-2 h-2 rounded-full flex-shrink-0 ${meta.dot}`} />
                     <p className="flex-1 min-w-0 text-sm font-medium text-gray-800 truncate">
-                      {role === 'manager' && r.important && <span className="text-amber-400 mr-1" title="主管標為重要">★</span>}{urgentInfo(r).urgent && <span className="text-red-500 mr-1">🔥</span>}{r.projectName || r.title}
+                      {role === 'manager' && r.important && <span className="text-amber-400 mr-1" title="主管標為重要">★</span>}{urgentInfo(r).urgent && <Icon name="flame" className="text-red-500" />}{r.projectName || r.title}
                     </p>
                     <span className="text-xs text-gray-500 whitespace-nowrap">交期 {r.dueDate || '未指定'}</span>
                     <span className={`text-xs px-2 py-0.5 rounded-full flex-shrink-0 ${meta.color}`}>{meta.label}</span>

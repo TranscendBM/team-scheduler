@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import Icon from './Icon'
 import { httpsCallable } from 'firebase/functions'
 import { functions } from '../firebase'
 
@@ -100,7 +101,7 @@ export default function ShareLinkPanel({ requestId, shareToken, shareExpiresAt }
         onClick={() => setOpen(true)}
         className="text-xs px-2.5 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50"
       >
-        🔗 分享連結
+        <Icon name="link" />分享連結
       </button>
     )
   }
@@ -108,7 +109,7 @@ export default function ShareLinkPanel({ requestId, shareToken, shareExpiresAt }
   return (
     <div className="text-xs bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-2">
       <div className="flex items-center justify-between">
-        <span className="font-medium text-gray-600">🔗 分享連結</span>
+        <span className="font-medium text-gray-600"><Icon name="link" />分享連結</span>
         <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-600">收合</button>
       </div>
       <p className="text-gray-500">

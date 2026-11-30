@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Icon from '../components/Icon'
 import { doc, getDoc, setDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -120,7 +121,7 @@ export default function SettingsPage() {
         {/* ── 秀展里程碑（分 loading 等級） ── */}
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
           <div className="px-5 py-3 bg-blue-50 border-b border-blue-100 flex items-center gap-2">
-            <span className="text-blue-700 font-semibold text-sm">📊 秀展里程碑</span>
+            <span className="text-blue-700 font-semibold text-sm"><Icon name="chart" />秀展里程碑</span>
             <span className="text-xs text-blue-500">依 Loading 程度設定不同提前週數</span>
           </div>
 
@@ -172,7 +173,7 @@ export default function SettingsPage() {
         {/* ── Seasonal KV ── */}
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
           <div className="px-5 py-3 bg-pink-50 border-b border-pink-100 flex items-center gap-2">
-            <span className="text-pink-700 font-semibold text-sm">🌸 Seasonal KV 里程碑</span>
+            <span className="text-pink-700 font-semibold text-sm"><Icon name="flower" />Seasonal KV 里程碑</span>
           </div>
           <div className="divide-y divide-gray-100">
             {KV_ROWS.map(row => (
@@ -192,7 +193,7 @@ export default function SettingsPage() {
 
         {/* ── Preview ── */}
         <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <h3 className="text-sm font-semibold text-gray-700 mb-4">📅 預覽（假設開展日：6/2，中度）</h3>
+          <h3 className="text-sm font-semibold text-gray-700 mb-4"><Icon name="calendar" />預覽（假設開展日：6/2，中度）</h3>
           <div className="space-y-2">
             {[
               { key: 'designerStart', role: '設計師', label: '開始設計海報' },

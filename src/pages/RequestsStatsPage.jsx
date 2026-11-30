@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import Icon from '../components/Icon'
 import { collection, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 import { statusMeta } from '../utils/requestConstants'
@@ -17,7 +18,7 @@ function CopyButton({ getTable, label = '複製表格' }) {
     <button onClick={onClick}
       className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${state === 'ok' ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : state === 'err' ? 'border-red-300 bg-red-50 text-red-600' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'}`}
       title="複製後可直接貼到 Word 或 Outlook 郵件">
-      {state === 'ok' ? '✓ 已複製，可貼到 Word / Outlook' : state === 'err' ? '複製失敗，請改用手動選取' : `📋 ${label}`}
+      {state === 'ok' ? '✓ 已複製，可貼到 Word / Outlook' : state === 'err' ? '複製失敗，請改用手動選取' : <><Icon name="clipboard" />{label}</>}
     </button>
   )
 }
@@ -38,7 +39,7 @@ function Cell({ c, onClick }) {
   return (
     <button onClick={onClick} className="hover:bg-blue-50 rounded px-1.5 py-0.5">
       <span className="font-medium text-gray-800">{c.total}</span>
-      {c.urgent > 0 && <span className="ml-1 text-xs text-red-500">🔥{c.urgent}</span>}
+      {c.urgent > 0 && <span className="ml-1 text-xs text-red-500"><Icon name="flame" bare />{c.urgent}</span>}
     </button>
   )
 }
@@ -78,9 +79,9 @@ export default function RequestsStatsPage() {
           {error && <p className="text-red-500 text-sm">{error}</p>}
 
           <div className="flex items-center gap-2">
-            <button onClick={() => { setYear(y => y - 1); setSel(null) }} className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50" aria-label="上一年">◀</button>
+            <button onClick={() => { setYear(y => y - 1); setSel(null) }} className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50" aria-label="上一年"><Icon name="chevron-left" bare /></button>
             <span className="text-base font-semibold text-gray-800 w-20 text-center">{year} 年</span>
-            <button onClick={() => { setYear(y => y + 1); setSel(null) }} className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50" aria-label="下一年">▶</button>
+            <button onClick={() => { setYear(y => y + 1); setSel(null) }} className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50" aria-label="下一年"><Icon name="chevron-right" bare /></button>
             {year !== thisYear && <button onClick={() => { setYear(thisYear); setSel(null) }} className="text-xs text-blue-500 hover:underline ml-1">回到今年</button>}
             <div className="ml-auto">
               <CopyButton getTable={() => statsToTable(stats, year)} label="複製統計表" />
@@ -124,7 +125,7 @@ export default function RequestsStatsPage() {
                   {stats.regions.map(r => (
                     <td key={r} className="text-center px-2 py-2">
                       {stats.totals.byRegion[r].total}
-                      {stats.totals.byRegion[r].urgent > 0 && <span className="ml-1 text-xs text-red-500 font-normal">🔥{stats.totals.byRegion[r].urgent}</span>}
+                      {stats.totals.byRegion[r].urgent > 0 && <span className="ml-1 text-xs text-red-500 font-normal"><Icon name="flame" bare />{stats.totals.byRegion[r].urgent}</span>}
                     </td>
                   ))}
                   <td className="text-center px-3 py-2">{stats.totals.total}</td>
@@ -137,7 +138,7 @@ export default function RequestsStatsPage() {
 
           <p className="text-note text-gray-500 leading-relaxed">
             統計說明：以需求「提交日」為發稿日，依提交月份歸月；已駁回的不算。急件 = 發稿日到交期的間隔不滿 {URGENT_LEAD_DAYS} 天(同日或已過交期也算)，或提交時手動勾選急件。
-            格內紅色 🔥 數字是該格的急件數。點數字可看明細。
+            格內紅色 <Icon name="flame" />數字是該格的急件數。點數字可看明細。
             {(stats.skipped.rejected > 0 || stats.skipped.noDate > 0) && ` 目前未計入：已駁回 ${stats.skipped.rejected} 筆${stats.skipped.noDate ? `、缺提交時間 ${stats.skipped.noDate} 筆` : ''}。`}
           </p>
 
@@ -157,7 +158,7 @@ export default function RequestsStatsPage() {
                   return (
                     <li key={r.id}>
                       <button onClick={() => setDetail(r)} className="w-full text-left px-4 py-2.5 hover:bg-gray-50 flex items-center gap-3 text-sm">
-                        <span className="flex-1 min-w-0 truncate text-gray-800">{u.urgent && <span className="text-red-500 mr-1">🔥</span>}{r.projectName || r.title}</span>
+                        <span className="flex-1 min-w-0 truncate text-gray-800">{u.urgent && <Icon name="flame" className="text-red-500" />}{r.projectName || r.title}</span>
                         <span className="text-xs text-gray-500 shrink-0">{r.region || '未填'}</span>
                         <span className="text-xs text-gray-500 shrink-0 hidden sm:inline">發稿 {toLocalDateStr(r.createdAt)} → 交期 {r.dueDate || '—'}{u.days !== null && `（${u.days} 天）`}</span>
                         <span className={`text-xs px-2 py-0.5 rounded-full shrink-0 ${meta.color}`}>{meta.label}</span>

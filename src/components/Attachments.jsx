@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import Icon from './Icon'
 import { getSafeAttachmentUrl } from '../utils/attachmentUrl'
 
 const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp']
@@ -29,14 +30,15 @@ function previewInfo(a, safeUrl, requestId, idx) {
   return { kind: 'download', src: safeUrl }
 }
 
+// 附件類型的單色圖示(跟選單同一套線稿)
 const icon = (name) => {
   const e = ext(name)
-  if (IMG_EXT.includes(e)) return '🖼️'
-  if (e === 'pdf') return '📕'
-  if (['ppt', 'pptx'].includes(e)) return '📙'
-  if (['doc', 'docx'].includes(e)) return '📘'
-  if (['xls', 'xlsx'].includes(e)) return '📗'
-  return '📄'
+  let n = 'file'
+  if (IMG_EXT.includes(e)) n = 'file-image'
+  else if (e === 'pdf' || ['doc', 'docx'].includes(e)) n = 'file-text'
+  else if (['ppt', 'pptx'].includes(e)) n = 'file-slides'
+  else if (['xls', 'xlsx'].includes(e)) n = 'file-sheet'
+  return <Icon name={n} />
 }
 
 // 顯示需求附件:點擊站內預覽(圖片/PDF/Office),不支援的類型直接下載
