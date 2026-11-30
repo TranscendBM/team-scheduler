@@ -13,7 +13,8 @@ const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "
 // 用 portal 掛在 body 底下，不受毛玻璃卡片的 backdrop-filter 影響。
 export default function MemberPanel({ person, items, modelUrl, presence, badges, onClose }) {
   const [failedUrl, setFailedUrl] = useState('')
-  const failModel = useCallback(() => setFailedUrl(modelUrl), [modelUrl])
+  // 載入失敗時留一筆主控台紀錄(網址)，面板上也會直接說明原因，不再只是安靜地退回圓圈
+  const failModel = useCallback(() => { console.warn('部門工作室：3D 角色載入失敗', modelUrl); setFailedUrl(modelUrl) }, [modelUrl])
   const noop = useCallback(() => {}, [])
   const closeRef = useRef(null)
   const show3d = !!modelUrl && failedUrl !== modelUrl
@@ -48,6 +49,8 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
                 <span className="inline-block mt-2 text-[12px] font-medium rounded-full px-2.5 py-1" style={{ color: ps.color, background: ps.bg }}>{presence.label}</span>
               )}
               {show3d && <p className="text-[11px] mt-2" style={{ color: GRAY }}>可以拖曳旋轉角色</p>}
+              {!modelUrl && <p className="text-[11px] mt-2" style={{ color: GRAY }}>尚未設定 3D 角色(請主管到「人員管理」填寫 3D 頭像連結)</p>}
+              {modelUrl && failedUrl === modelUrl && <p className="text-[11px] mt-2 text-[#D70015]">3D 角色載入失敗，請重新整理再試；若仍失敗請通知主管檢查連結</p>}
             </div>
             <button ref={closeRef} type="button" onClick={onClose} aria-label="關閉"
               className="w-8 h-8 rounded-full bg-black/5 hover:bg-black/10 text-gray-600 text-lg leading-none flex-shrink-0 transition-colors">×</button>
