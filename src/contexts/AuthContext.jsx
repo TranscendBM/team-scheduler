@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react'
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth'
 import { doc, onSnapshot } from 'firebase/firestore'
 import { auth, db, googleProvider } from '../firebase'
+import { isDelegatedAt, nextDelegationChangeMs } from '../utils/requestReview'
 
 const AuthContext = createContext(null)
 
@@ -14,6 +15,9 @@ export function AuthProvider({ children }) {
   // 臨時審核代理人（settings/reviewDelegation）：manager 休假時可指派同仁暫代需求審核，
   // 到期時間一到就自動失效（不用手動收回，firestore.rules 用 request.time 比對）
   const [reviewDelegation, setReviewDelegation] = useState(null)
+  // 代理「生效 / 到期」的那一刻要重新判斷，不能等重新整理：nowMs 在代理資料變動、到下一個時間點(開始或結束)、
+  // 以及分頁回到前景時更新。後端(Firestore 規則與 callable)本來就以伺服器時間判定，這裡只是讓畫面上的按鈕與提示跟上。
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
     let unsubUserDoc = null
@@ -61,7 +65,7 @@ export function AuthProvider({ children }) {
       // settings/reviewDelegation 對任何 whitelisted 使用者都可讀，用來判斷「我現在是不是臨時審核代理人」
       unsubDelegation = onSnapshot(
         doc(db, 'settings', 'reviewDelegation'),
-        (snap) => setReviewDelegation(snap.exists() ? snap.data() : null),
+        (snap) => { setReviewDelegation(snap.exists() ? snap.data() : null); setNowMs(Date.now()) },
         () => setReviewDelegation(null)
       )
     })
@@ -73,15 +77,20 @@ export function AuthProvider({ children }) {
     }
   }, [])
 
+  useEffect(() => {
+    const MAX_TIMER_MS = 2147000000 // setTimeout 上限約 24.8 天
+    const delay = nextDelegationChangeMs(reviewDelegation, nowMs)
+    const bump = () => setNowMs(Date.now())
+    const timer = delay === null ? null : setTimeout(bump, Math.min(delay + 100, MAX_TIMER_MS))
+    // 電腦休眠或分頁在背景時計時器會延遲，回到前景時立刻重算一次
+    const onVisible = () => { if (document.visibilityState === 'visible') bump() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { if (timer) clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible) }
+  }, [reviewDelegation, nowMs])
+
   const myEmail = user?.email ? user.email.trim().toLowerCase() : null
-  const isDelegatedReviewer = !!(
-    reviewDelegation
-    && reviewDelegation.loginEmail === myEmail
-    && reviewDelegation.expiresAt
-    && reviewDelegation.expiresAt.toDate() > new Date()
-    // startsAt 是選填的區間起點；沒設定(舊資料)就視為沒有起始限制
-    && (!reviewDelegation.startsAt || reviewDelegation.startsAt.toDate() <= new Date())
-  )
+  // 起始日 00:00(含)到結束日隔天 00:00(不含)，台北時間；舊紀錄沿用原本存的時間，沒有 startsAt 視為沒有起始限制
+  const isDelegatedReviewer = isDelegatedAt(reviewDelegation, myEmail, nowMs)
 
   const value = {
     user,

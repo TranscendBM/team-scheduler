@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Icon from '../components/Icon'
 import { useNavigate, useParams } from 'react-router-dom'
 import { collection, addDoc, updateDoc, getDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore'
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
 import { db, storage } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
-import { REGIONS, DOC_TYPES, MAX_ATTACHMENT_MB } from '../utils/requestConstants'
+import { REGIONS, DOC_TYPES, MAX_ATTACHMENT_MB, MAX_ATTACHMENT_COUNT } from '../utils/requestConstants'
 import { attachmentKey, markRemoved, unmarkRemoved, keptAttachments, removedAttachments, commitWithDeferredDeletion } from '../utils/attachmentDraft'
 import { getSafeAttachmentUrl, resolveSafeAttachmentPath } from '../utils/attachmentUrl'
 import { URGENT_LEAD_DAYS, dateStr, toLocalDateStr, leadDays, isAutoUrgent } from '../utils/requestUrgency'
+import { createUploadTracker, uploadAttachments } from '../utils/requestUpload'
 
 const MAX_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024
 const empty = { urgent: false, region: '', projectName: '', docTypes: [], dueDate: '', description: '' }
@@ -27,6 +28,9 @@ export default function RequestNewPage() {
   const [uploadMsg, setUploadMsg] = useState('')
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
+  // 上一次送出失敗、而且連回滾(刪掉半成品需求)也失敗時，留下來的需求 id。下一次送出前會先清掉它，
+  // 清不掉就停下來，不會再建立第二筆(避免重試產生重複需求)。
+  const leftoverRef = useRef(null)
   // 發稿時間 = 提交日(新需求是今天；編輯舊需求沿用當初提交日，不會因為改交期而重新起算)
   const [publishDate, setPublishDate] = useState(() => dateStr(new Date()))
   const autoUrgent = isAutoUrgent(publishDate, form.dueDate)
@@ -68,8 +72,12 @@ export default function RequestNewPage() {
       return
     }
     setFiles(prev => {
-      const names = new Set([...prev.map(f => f.name), ...keptAttachments(existingAtts, removedKeys).map(a => a.name)])
-      return [...prev, ...picked.filter(f => !names.has(f.name))]
+      const kept = keptAttachments(existingAtts, removedKeys)
+      const names = new Set([...prev.map(f => f.name), ...kept.map(a => a.name)])
+      const fresh = picked.filter(f => !names.has(f.name))
+      const room = Math.max(0, MAX_ATTACHMENT_COUNT - prev.length - kept.length)
+      if (fresh.length > room) setError(`附件最多 ${MAX_ATTACHMENT_COUNT} 個，超過的檔案沒有加入；可以把多個檔案壓縮成一個再上傳`)
+      return [...prev, ...fresh.slice(0, room)]
     })
     e.target.value = ''
   }
@@ -117,24 +125,19 @@ export default function RequestNewPage() {
     return `${safe || 'file'}-${uniq}${ext}`
   }
 
-  async function uploadFiles(requestId) {
-    const uploaded = []
-    try {
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i]
-        setUploadMsg(`上傳附件 ${i + 1}/${files.length}：${file.name}`)
-        const storagePath = `attachments/${requestId}/${safeFileName(file.name, i)}`
-        const storageRef = ref(storage, storagePath)
-        await uploadBytes(storageRef, file)
-        const url = await getDownloadURL(storageRef)
-        uploaded.push({ name: file.name, url, size: file.size, storagePath })
-      }
-      return uploaded
-    } catch (e) {
-      // 上傳到一半失敗:清掉這次已經成功上傳的檔案，不留下孤兒檔案
-      await Promise.allSettled(uploaded.map(a => deleteObject(ref(storage, a.storagePath))))
-      throw e
-    }
+  // 上傳這次選的檔案。tracker 記錄「這次真的寫進 Storage 的物件」(uploadBytes 一成功就記，早於取下載連結)，
+  // 後面任何一步失敗都由呼叫端 tracker.cleanup() 一次清掉；編輯時原本就有的附件不在 tracker 裡，不會被刪到。
+  function uploadFiles(requestId, tracker) {
+    return uploadAttachments({
+      files,
+      tracker,
+      makePath: (file, i) => `attachments/${requestId}/${safeFileName(file.name, i)}`,
+      storageApi: {
+        upload: (path, file) => uploadBytes(ref(storage, path), file),
+        getUrl: (path) => getDownloadURL(ref(storage, path)),
+      },
+      onProgress: (i, file) => setUploadMsg(`上傳附件 ${i + 1}/${files.length}：${file.name}`),
+    })
   }
 
   async function handleSubmit(e) {
@@ -145,6 +148,18 @@ export default function RequestNewPage() {
     if (form.docTypes.length === 0) { setError('請至少勾選一個稿件類型'); return }
     if (!form.dueDate) { setError('請選擇交期'); return }
     setSaving(true)
+    // 上一次失敗留下的半成品需求：先清掉，清不掉就停下來(不再多建一筆)
+    if (leftoverRef.current) {
+      try {
+        await deleteDoc(doc(db, 'requests', leftoverRef.current))
+        leftoverRef.current = null
+      } catch (cleanupErr) {
+        console.error('清理上一次失敗留下的半成品需求失敗', cleanupErr)
+        setError('上一次送出失敗留下了一筆未完成的需求，目前無法清除。請稍後再按一次送出；若一直失敗請通知主管。')
+        setSaving(false)
+        return
+      }
+    }
     const fields = {
       urgent: form.urgent || autoUrgent, // 發稿到交期不滿 7 天一律自動標示為急件
       region: form.region,
@@ -153,14 +168,16 @@ export default function RequestNewPage() {
       dueDate: form.dueDate,
       description: form.description.trim(),
     }
-    let uploaded = []
     let createdRequestId = null
     const toRemove = editId ? removedAttachments(existingAtts, removedKeys) : []
+    // 這次要上傳的檔案先有 tracker：requestId 確定之後才建立，所以用變數接
+    let tracker = null
     try {
       if (editId) {
         // 編輯:上傳新附件 + 合併既有「保留」的附件(草稿裡標記移除的先不動 Storage)。
         // commitWithDeferredDeletion 保證:Firestore 寫入沒成功，絕不會進到刪檔那一步。
-        uploaded = await uploadFiles(editId)
+        tracker = createUploadTracker(editId, (path) => deleteObject(ref(storage, path)))
+        const uploaded = await uploadFiles(editId, tracker)
         setUploadMsg('儲存中…')
         await commitWithDeferredDeletion(
           () => updateDoc(doc(db, 'requests', editId), {
@@ -170,19 +187,23 @@ export default function RequestNewPage() {
           () => deleteAttachmentFiles(toRemove, editId)
         )
       } else {
+        // pendingAttachments = 還要上傳的檔案數：附件全部存好之前，主管/代理人不能核准或駁回(UI 與規則都擋)；
+        // 附件 metadata 寫回的同一次更新才會把它歸零。沒有附件的需求直接是 0，馬上可以審核。
         const docRef = await addDoc(collection(db, 'requests'), {
           ...fields,
           attachments: [],
+          pendingAttachments: files.length,
           submittedBy: email,
           submittedByName: user?.displayName || email,
           status: 'pending',
           createdAt: serverTimestamp(),
         })
         createdRequestId = docRef.id
-        uploaded = await uploadFiles(docRef.id)
-        if (uploaded.length) {
+        tracker = createUploadTracker(docRef.id, (path) => deleteObject(ref(storage, path)))
+        if (files.length > 0) {
+          const uploaded = await uploadFiles(docRef.id, tracker)
           setUploadMsg('儲存中…')
-          await updateDoc(doc(db, 'requests', docRef.id), { attachments: uploaded })
+          await updateDoc(doc(db, 'requests', docRef.id), { attachments: uploaded, pendingAttachments: 0 })
         }
         createdRequestId = null // 全部成功，不需要回滾
       }
@@ -191,15 +212,16 @@ export default function RequestNewPage() {
       setTimeout(() => navigate('/my-requests'), 1200)
     } catch (e) {
       console.error(e)
-      // 檔案已經上傳成功、但後面寫 Firestore 失敗:清掉這次剛上傳的檔案，避免孤兒檔案。
-      // 使用者標記移除的「舊」附件則完全不動 —— Firestore 更新失敗代表它們仍然被引用中。
+      // 檔案已經上傳、但後面(取連結、寫 Firestore)失敗:清掉這次剛上傳的所有檔案，避免孤兒檔案。
+      // tracker 只記這次上傳的物件，使用者標記移除的「舊」附件完全不動 —— Firestore 更新失敗代表它們仍然被引用中。
       //
       // 順序很重要，一定要先清 Storage、再刪 Firestore 文件、不能反過來:storage.rules 的刪除規則
       // 要靠 firestore.get(requests/{requestId}) 去驗證「呼叫者是不是這筆需求的提交人、且狀態還是
       // pending」才放行；如果先把 Firestore 文件刪了，Storage 規則就再也讀不到這筆需求，
       // 之後任何人(包含這裡的清理)都無法通過擁有者驗證，會白白留下真正的孤兒檔案。
-      if (uploaded.length) {
-        await Promise.allSettled(uploaded.map(a => deleteObject(ref(storage, a.storagePath))))
+      if (tracker) {
+        const { failed } = await tracker.cleanup()
+        if (failed.length > 0) console.error('回收上傳失敗的附件時發生錯誤(可能留下孤兒檔案)', failed)
       }
       // 新需求的情況:request 文件已經建立、但後續步驟(上傳/寫入附件)失敗，把這個半成品文件刪掉，
       // 避免使用者重試後在「我的需求」看到重複的空需求。firestore.rules 只允許提交人刪除
@@ -209,6 +231,7 @@ export default function RequestNewPage() {
           await deleteDoc(doc(db, 'requests', createdRequestId))
         } catch (cleanupErr) {
           console.error('清理失敗的半成品需求文件失敗', cleanupErr)
+          leftoverRef.current = createdRequestId // 下一次送出會先清掉它，不會再多建一筆
         }
       }
       setError((editId ? '更新' : '送出') + '失敗：' + (e.code || e.message))
@@ -330,7 +353,7 @@ export default function RequestNewPage() {
               accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.key,.pages,.numbers,image/*"
               onChange={onFilesPicked} />
           </label>
-          <p className="text-xs text-gray-500 mt-1">簡報 / 試算表 / Word / PDF，單檔上限 {MAX_ATTACHMENT_MB}MB</p>
+          <p className="text-xs text-gray-500 mt-1">簡報 / 試算表 / Word / PDF，單檔上限 {MAX_ATTACHMENT_MB}MB，最多 {MAX_ATTACHMENT_COUNT} 個</p>
           {(existingAtts.length > 0 || files.length > 0) && (
             <ul className="mt-2 space-y-1">
               {existingAtts.map(a => {

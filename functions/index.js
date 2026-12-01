@@ -8,6 +8,10 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getStorage } from 'firebase-admin/storage'
 import { createMailer } from './mailer.cjs'
+import {
+  isValidDateString, normalizeDesignerList, normalizeCcList, designerEligibility,
+  attachmentsReady, isDelegatedAt, findConflicts, MAX_TEXT_LENGTH,
+} from './requestReview.js'
 
 const STORAGE_BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
 initializeApp({ storageBucket: STORAGE_BUCKET })
@@ -197,6 +201,40 @@ export async function resolveActivePlannerCcEmails(ccPlanners) {
     }
   }))
   return resolved.filter(Boolean)
+}
+
+// 指派設計師的專用安全解析(寄通知信之前再驗證一次，不能只信任需求文件裡存的 email)：
+// 只有「users 文件存在、role === 'designer'、active !== false」的帳號才會成為收件人。
+// 跟 resolveNotifyEmail 不同，這裡「查不到、停用、角色不符、格式異常、查詢失敗」一律排除，
+// 絕不退回使用原始字串(否則任何能寫入指派名單的人，都能讓需求內容寄給任意外部信箱)。
+// 收件地址：公司通知信箱(notifyEmail，格式合法才用)，否則用 users 文件的登入 email(文件 id，已確認存在)。
+// → { recipients: [{ login, address }], rejected: [{ email, reason }] }
+export async function resolveActiveDesignerRecipients(designers, firestoreDb = db) {
+  const rejected = []
+  if (!Array.isArray(designers)) {
+    return { recipients: [], rejected: [{ email: null, reason: '指派名單格式異常' }] }
+  }
+  const recipients = []
+  const seen = new Set()
+  for (const raw of designers) {
+    if (typeof raw !== 'string' || raw.trim() === '') { rejected.push({ email: raw ?? null, reason: '資料格式異常' }); continue }
+    const login = raw.trim().toLowerCase()
+    if (seen.has(login)) continue
+    seen.add(login)
+    try {
+      const snap = await firestoreDb.collection('users').doc(login).get()
+      const data = snap.exists ? snap.data() : null
+      const eligible = designerEligibility(data)
+      if (!eligible.ok) { rejected.push({ email: login, reason: eligible.reason }); continue }
+      const notify = typeof data.notifyEmail === 'string' ? data.notifyEmail.trim() : ''
+      const address = EMAIL_RE.test(notify) ? notify : (EMAIL_RE.test(login) ? login : '')
+      if (!address) { rejected.push({ email: login, reason: '沒有有效的通知信箱' }); continue }
+      recipients.push({ login, address })
+    } catch (e) {
+      rejected.push({ email: login, reason: `查詢失敗：${e.message}` })
+    }
+  }
+  return { recipients, rejected }
 }
 
 // 所有「主管」的通知信箱（動態抓 users collection，不寫死）
@@ -529,6 +567,142 @@ export const getSharedRequest = onCall({ region: 'asia-east1' }, async (request)
   return getSharedRequestCore(db, callerEmail, request.data)
 })
 
+// ── 需求審核(核准發稿 / 事後編輯)：伺服器端驗證 ────────────────────────────────────────
+// 為什麼不放在 Firestore Rules：每位設計師都要各查一次 users 文件(存在、啟用中、角色是設計師)，
+// 規則的文件讀取次數與運算式預算(見 firestore.rules isValidAttachment 的說明)撐不住，所以核准與
+// 事後編輯都改走這支 callable(Admin SDK)，Rules 那邊已經把這兩條客戶端直寫路徑封住。
+// 駁回仍在 Rules(不需要查人，只需要「附件都存好了」與審核權限)。
+//
+//   action: 'approve'  待審核 → 已發稿。主管，或「代理有效期間內」的代理人(以伺服器時間判定)。
+//   action: 'edit'     已發稿後調整指派/交期/備註。只有主管。只寫入這次變更的欄位，
+//                      並用 base(使用者編輯當下看到的舊值)偵測同一欄位的並行修改。
+const REVIEW_EDIT_FIELDS = ['assignedDesigners', 'ccPlanners', 'dueDate', 'comment', 'reviewNote']
+const EDITABLE_STATUSES = ['assigned', 'in_progress', 'reviewing', 'completed']
+
+function textField(v, label) {
+  if (v === undefined || v === null) return ''
+  if (typeof v !== 'string') throw new HttpsError('invalid-argument', `${label}格式不正確`)
+  if (v.length > MAX_TEXT_LENGTH) throw new HttpsError('invalid-argument', `${label}太長(上限 ${MAX_TEXT_LENGTH} 字)`)
+  return v.trim()
+}
+
+export async function reviewRequestCore(firestoreDb, callerEmail, data, { nowMs = Date.now() } = {}) {
+  if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
+  const action = data?.action
+  if (action !== 'approve' && action !== 'edit') throw new HttpsError('invalid-argument', '不支援的操作')
+  const requestId = String(data?.requestId || '').trim()
+  if (!requestId) throw new HttpsError('invalid-argument', '缺少 requestId')
+  const changes = data?.changes && typeof data.changes === 'object' && !Array.isArray(data.changes) ? data.changes : {}
+  const base = data?.base && typeof data.base === 'object' && !Array.isArray(data.base) ? data.base : {}
+  const unknownKeys = Object.keys(changes).filter((k) => !REVIEW_EDIT_FIELDS.includes(k))
+  if (unknownKeys.length > 0) throw new HttpsError('invalid-argument', `不允許的欄位：${unknownKeys.join('、')}`)
+
+  // 身分：帳號存在且啟用；approve 可以是主管或有效期間內的代理人，edit 只有主管
+  const callerSnap = await firestoreDb.collection('users').doc(callerEmail).get()
+  if (!callerSnap.exists || callerSnap.data().active === false) throw new HttpsError('permission-denied', '帳號不在白名單或已停用')
+  let allowed = callerSnap.data().role === 'manager'
+  if (!allowed && action === 'approve') {
+    const delegation = await firestoreDb.collection('settings').doc('reviewDelegation').get()
+    allowed = delegation.exists && isDelegatedAt(delegation.data(), callerEmail, nowMs)
+  }
+  if (!allowed) {
+    throw new HttpsError('permission-denied', action === 'edit' ? '只有主管可以編輯已審核的需求' : '沒有審核權限(代理尚未開始或已到期)')
+  }
+
+  // 欄位格式(在讀資料庫之前先擋掉明顯錯誤)
+  if (action === 'approve') {
+    if (!('assignedDesigners' in changes)) throw new HttpsError('invalid-argument', '請至少選一位設計師')
+    if (!('dueDate' in changes)) throw new HttpsError('invalid-argument', '請選擇交期')
+  } else if (Object.keys(changes).length === 0) {
+    throw new HttpsError('invalid-argument', '沒有任何變更')
+  }
+  if ('dueDate' in changes && !isValidDateString(changes.dueDate)) {
+    throw new HttpsError('invalid-argument', '交期必須是有效的日期(YYYY-MM-DD)')
+  }
+  let designerList = null
+  if ('assignedDesigners' in changes) {
+    const n = normalizeDesignerList(changes.assignedDesigners)
+    if (!n.ok) throw new HttpsError('invalid-argument', n.error)
+    designerList = n.emails
+  }
+  let ccList = null
+  if ('ccPlanners' in changes) {
+    const n = normalizeCcList(changes.ccPlanners)
+    if (!n.ok) throw new HttpsError('invalid-argument', n.error)
+    ccList = n.emails
+  }
+  const comment = 'comment' in changes ? textField(changes.comment, '注意事項') : undefined
+  const reviewNote = 'reviewNote' in changes ? textField(changes.reviewNote, '審核備註') : undefined
+  if (action === 'edit') {
+    const missingBase = Object.keys(changes).filter((k) => !(k in base))
+    if (missingBase.length > 0) throw new HttpsError('invalid-argument', `缺少原始值，無法比對並行修改：${missingBase.join('、')}`)
+  }
+
+  const reqRef = firestoreDb.collection('requests').doc(requestId)
+  return firestoreDb.runTransaction(async (tx) => {
+    const snap = await tx.get(reqRef)
+    if (!snap.exists) throw new HttpsError('not-found', '找不到這筆需求')
+    const cur = snap.data()
+
+    if (action === 'approve') {
+      if (cur.status !== 'pending') throw new HttpsError('failed-precondition', '這筆需求已經不是待審核狀態，請重新整理')
+      if (!attachmentsReady(cur)) {
+        throw new HttpsError('failed-precondition', '附件還沒有全部儲存完成，暫時不能審核', { code: 'attachments-pending' })
+      }
+    } else if (!EDITABLE_STATUSES.includes(cur.status)) {
+      throw new HttpsError('failed-precondition', '這筆需求目前的狀態不能編輯')
+    }
+
+    // 並行修改：只比對「這次要改的欄位」，別人改的其他欄位不受影響
+    const checkFields = action === 'edit' ? Object.keys(changes) : (('dueDate' in base) ? ['dueDate'] : [])
+    const conflicts = findConflicts(cur, base, checkFields)
+    if (conflicts.length > 0) {
+      const current = {}
+      for (const f of conflicts) current[f] = cur[f] ?? null
+      throw new HttpsError('aborted', '這些欄位剛剛被別人修改過，請重新確認後再儲存', { code: 'conflict', fields: conflicts, current })
+    }
+
+    const patch = {}
+    if (designerList) {
+      const userSnaps = await Promise.all(designerList.map((e) => tx.get(firestoreDb.collection('users').doc(e))))
+      const invalid = []
+      const names = []
+      userSnaps.forEach((u, i) => {
+        const data = u.exists ? u.data() : null
+        const el = designerEligibility(data)
+        if (!el.ok) invalid.push({ email: designerList[i], reason: el.reason })
+        else names.push((typeof data.displayName === 'string' && data.displayName.trim()) || designerList[i])
+      })
+      if (invalid.length > 0) {
+        throw new HttpsError('failed-precondition', `這些人目前不能被指派：${invalid.map((x) => `${x.email}(${x.reason})`).join('、')}`, { code: 'invalid-designers', invalid })
+      }
+      patch.assignedDesigners = designerList
+      patch.assignedDesignersNames = names
+    }
+    if (ccList) patch.ccPlanners = ccList
+    if ('dueDate' in changes) patch.dueDate = changes.dueDate
+    if (comment !== undefined) patch.comment = comment
+    if (reviewNote !== undefined) patch.reviewNote = reviewNote
+    if (action === 'approve') {
+      Object.assign(patch, {
+        status: 'assigned',
+        ccPlanners: ccList ?? [],
+        comment: comment ?? '',
+        reviewNote: reviewNote ?? '',
+        reviewedBy: callerEmail,
+        reviewedAt: FieldValue.serverTimestamp(),
+      })
+    }
+    tx.update(reqRef, patch)
+    return { ok: true, status: action === 'approve' ? 'assigned' : cur.status, changed: Object.keys(patch) }
+  })
+}
+
+export const reviewRequest = onCall({ region: 'asia-east1' }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return reviewRequestCore(db, callerEmail, request.data)
+})
+
 // ── 新聞稿(ts-press 是另一個 Firebase 專案)：進行中的新聞稿 ──────────────────────
 // 由這支 Function 帶共用金鑰(PRESS_API_KEY)去讀 ts-press 的唯讀介面 pressInProgress，
 // 瀏覽器不直接碰那支介面、金鑰也不會進前端。介面只回標題/類別/計畫發送日/負責人，
@@ -668,6 +842,38 @@ export function buildHtml(r, requestId) {
   </div>`
 }
 
+// 指派/異動通知的共用寄信核心。收件人一律先經 resolveActiveDesignerRecipients 再驗證(帳號存在、啟用中、
+// 角色是設計師)；沒有任何有效收件人就記錄可追查的錯誤並停止，不退回使用需求文件裡的原始地址。
+// 公司通知信箱與 CC(提交人 + 主管 + 勾選的 planner)的行為維持原樣。
+// firestoreDb / mailerFactory 可注入，方便測試時用 mock 寄信。
+export async function sendAssignmentNotice({
+  kind, requestId, after, subject, designers = after.assignedDesigners, changeLabels,
+  firestoreDb = db, mailerFactory = getMailer,
+}) {
+  const { recipients, rejected } = await resolveActiveDesignerRecipients(designers, firestoreDb)
+  if (rejected.length > 0) logger.warn('指派通知：部分設計師不是有效收件人，已略過', { kind, requestId, rejected })
+  if (recipients.length === 0) {
+    logger.error('指派通知停止：沒有有效的設計師收件人', { kind, requestId, assignedDesigners: designers ?? null, rejected })
+    return { sent: false, rejected }
+  }
+  const toEmails = recipients.map((r) => r.address)
+  const submitterEmail = await resolveNotifyEmail(after.submittedBy)
+  const managers = await getManagerEmails()
+  const ccPlanners = await resolveActivePlannerCcEmails(after.ccPlanners)
+  const cc = buildCcList(toEmails, [submitterEmail], managers, ccPlanners)
+  const mailer = mailerFactory()
+  try {
+    await mailer.send({ to: toEmails, cc, subject, html: buildHtml(after, requestId) })
+    logger.info(kind === 'assign' ? '已寄信' : '已寄異動通知', { to: toEmails, cc, changeLabels })
+    return { sent: true, to: toEmails, cc, rejected }
+  } catch (e) {
+    logger.error(kind === 'assign' ? '寄信失敗' : '異動通知寄信失敗', e)
+    throw e
+  } finally {
+    await mailer.close()
+  }
+}
+
 // status 由 pending → assigned 時，寄信通知指派的設計師（CC 提交人 + 主管 + 主管核准時另外勾選的 planner）
 export const notifyOnAssign = onDocumentUpdated(
   { document: 'requests/{id}', region: 'asia-east1', secrets: [SMTP_PASS] },
@@ -676,30 +882,12 @@ export const notifyOnAssign = onDocumentUpdated(
     const after = event.data?.after?.data()
     if (!before || !after) return
     if (!(before.status === 'pending' && after.status === 'assigned')) return
-    const designers = after.assignedDesigners || []
-    if (designers.length === 0) { logger.warn('無 assignedDesigners，略過'); return }
-
-    const mailer = getMailer()
-    // 收件人 / CC 都改用「公司通知信箱」（查不到才退回登入 email）
-    const toEmails = await Promise.all(designers.map(resolveNotifyEmail))
-    const submitterEmail = await resolveNotifyEmail(after.submittedBy)
-    const managers = await getManagerEmails()
-    const ccPlanners = await resolveActivePlannerCcEmails(after.ccPlanners)
-    const cc = buildCcList(toEmails, [submitterEmail], managers, ccPlanners)
-    try {
-      await mailer.send({
-        to: toEmails,
-        cc,
-        subject: `[設計需求] ${after.projectName || '新任務'}${after.urgent ? '（🔥急件）' : ''}`,
-        html: buildHtml(after, event.params.id),
-      })
-      logger.info('已寄信', { to: toEmails, cc })
-    } catch (e) {
-      logger.error('寄信失敗', e)
-      throw e
-    } finally {
-      await mailer.close()
-    }
+    await sendAssignmentNotice({
+      kind: 'assign',
+      requestId: event.params.id,
+      after,
+      subject: `[設計需求] ${after.projectName || '新任務'}${after.urgent ? '（🔥急件）' : ''}`,
+    })
   }
 )
 
@@ -735,26 +923,14 @@ export const notifyOnReassign = onDocumentUpdated(
     const notification = computeReassignNotification(before, after)
     if (!notification) return
 
-    const toEmails = await Promise.all(notification.notifyEmails.map(resolveNotifyEmail))
-    const submitterEmail = await resolveNotifyEmail(after.submittedBy)
-    const managers = await getManagerEmails()
-    const ccPlanners = await resolveActivePlannerCcEmails(after.ccPlanners)
-    const cc = buildCcList(toEmails, [submitterEmail], managers, ccPlanners)
-    const mailer = getMailer()
-    try {
-      await mailer.send({
-        to: toEmails,
-        cc,
-        subject: `[設計需求] ${after.projectName || '任務'}${after.urgent ? '（🔥急件）' : ''}（${notification.changeLabels.join('、')}）`,
-        html: buildHtml(after, event.params.id),
-      })
-      logger.info('已寄異動通知', { to: toEmails, cc, changeLabels: notification.changeLabels })
-    } catch (e) {
-      logger.error('異動通知寄信失敗', e)
-      throw e
-    } finally {
-      await mailer.close()
-    }
+    await sendAssignmentNotice({
+      kind: 'reassign',
+      requestId: event.params.id,
+      after,
+      designers: notification.notifyEmails,
+      subject: `[設計需求] ${after.projectName || '任務'}${after.urgent ? '（🔥急件）' : ''}（${notification.changeLabels.join('、')}）`,
+      changeLabels: notification.changeLabels,
+    })
   }
 )
 
