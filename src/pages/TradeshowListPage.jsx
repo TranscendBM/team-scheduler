@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import DuplicateShowsPanel from '../components/DuplicateShowsPanel'
 import { taipeiToday } from '../utils/taipeiDate'
-import { defaultListYear } from '../utils/tradeshowStats'
+import { defaultListYear, isSheetRemoved } from '../utils/tradeshowStats'
 import Icon from '../components/Icon'
 import { useOpenSync } from '../utils/useOpenSync'
 import OpenMissingNotice from '../components/OpenMissingNotice'
@@ -145,7 +145,10 @@ export default function TradeshowListPage() {
           )}
         </div>
       </div>
-      <p className="text-sm text-gray-500 mb-4">{filtered.length} 場秀展，接近試算表格式方便核對資料</p>
+      <p className="text-sm text-gray-500 mb-4">
+        {filtered.filter(p => !isSheetRemoved(p)).length} 場秀展，接近試算表格式方便核對資料
+        {filtered.some(isSheetRemoved) && `（另有 ${filtered.filter(isSheetRemoved).length} 場 Google Sheet 已刪除，不計入統計，標示「Sheet 已無」）`}
+      </p>
 
       <div className="flex items-center gap-2 mb-3 flex-wrap">
         <div className="flex items-center gap-1.5">

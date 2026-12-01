@@ -125,18 +125,33 @@ describe('duplicateImpact：對場次統計與紀念章的影響', () => {
     const a = show('a', 'DSEI Germany', { assignments: [{ personId: 'p1' }, { personId: 'p2' }] })
     const b = show('b', 'DSEI Germany 2027', { assignments: [{ personId: 'p1' }, { personId: 'p3' }] })
     const [g] = findDuplicateGroups([a, b])
-    expect(duplicateImpact(g, today)).toEqual({ extraShows: 1, doubleAssigned: ['p1'], duplicateBadgePeople: ['p1'] })
+    expect(duplicateImpact(g, today)).toEqual({ extraShows: 1, excludedFromStats: 0, doubleAssigned: ['p1'], duplicateBadgePeople: ['p1'] })
   })
   it('還沒結案就還沒有紀念章，只有場次多算', () => {
     const a = show('a', 'DSEI Germany', { assignments: [{ personId: 'p1' }] })
     const b = show('b', 'DSEI Germany 2027', { assignments: [{ personId: 'p1' }] })
     const [g] = findDuplicateGroups([a, b])
-    expect(duplicateImpact(g, '2027-01-01')).toEqual({ extraShows: 1, doubleAssigned: ['p1'], duplicateBadgePeople: [] })
+    expect(duplicateImpact(g, '2027-01-01')).toEqual({ extraShows: 1, excludedFromStats: 0, doubleAssigned: ['p1'], duplicateBadgePeople: [] })
   })
   it('只有一筆有指派 → 紀念章不會重複', () => {
     const a = show('a', 'DSEI Germany', { assignments: [{ personId: 'p1' }] })
     const b = show('b', 'DSEI Germany 2027', { assignments: [] })
     const [g] = findDuplicateGroups([a, b])
-    expect(duplicateImpact(g, today)).toEqual({ extraShows: 1, doubleAssigned: [], duplicateBadgePeople: [] })
+    expect(duplicateImpact(g, today)).toEqual({ extraShows: 1, excludedFromStats: 0, doubleAssigned: [], duplicateBadgePeople: [] })
+  })
+})
+
+describe('duplicateImpact：Google Sheet 已刪除的那筆不計入統計', () => {
+  it('舊名稱那筆(Sheet 同步來、Sheet 已刪)已排除，場次不算多算；紀念章仍會重複，要如實說明', () => {
+    const a = show('a', 'DSEI Germany', { source: 'google-sheet', sheetMissing: true, assignments: [{ personId: 'p1' }] })
+    const b = show('b', 'DSEI Germany 2027', { source: 'google-sheet', assignments: [{ personId: 'p1' }] })
+    const [g] = findDuplicateGroups([a, b])
+    expect(duplicateImpact(g, '2027-12-01')).toEqual({ extraShows: 0, excludedFromStats: 1, doubleAssigned: ['p1'], duplicateBadgePeople: ['p1'] })
+  })
+  it('手動建立的不在 Sheet 上不算被排除(仍計入)', () => {
+    const a = show('a', 'DSEI Germany', { sheetMissing: true, assignments: [] })
+    const b = show('b', 'DSEI Germany 2027', { source: 'google-sheet' })
+    const [g] = findDuplicateGroups([a, b])
+    expect(duplicateImpact(g, '2027-12-01')).toMatchObject({ extraShows: 1, excludedFromStats: 0 })
   })
 })

@@ -61,7 +61,9 @@ export default function DuplicateShowsPanel({ projects, people = [], today }) {
                   <ul className="list-disc pl-4">{g.reasons.map(r => <li key={r}>{r}</li>)}</ul>
                   <p className="font-medium text-gray-700 pt-1">可能的影響</p>
                   <ul className="list-disc pl-4">
-                    <li>場次統計與「已報名」數會多算 {impact.extraShows} 場(同一組只該算 1 場)</li>
+                    {impact.extraShows > 0
+                      ? <li>場次統計與「已報名」數會多算 {impact.extraShows} 場(同一組只該算 1 場)</li>
+                      : <li>場次統計不會多算{impact.excludedFromStats > 0 ? '(Google Sheet 已刪除的那筆已不計入)' : ''}</li>}
                     {impact.doubleAssigned.length > 0 && <li>{names(impact.doubleAssigned)} 在 2 筆以上都有指派</li>}
                     {impact.duplicateBadgePeople.length > 0
                       ? <li>{names(impact.duplicateBadgePeople)} 會因為 2 筆都已結案而拿到重複的專案紀念章(一個專案一枚章)</li>

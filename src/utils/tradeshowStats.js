@@ -12,6 +12,11 @@ export function isTradeshowEnded(p, today) {
   return !!p?.endDate && p.endDate < today
 }
 
+// 「由 Google Sheet 同步來、但 Sheet 上已經刪除」的場次：Sheet 是場次的依據，刪掉就代表不辦了(或改名，舊名稱那筆)，
+// 所以不計入場次統計。手動建立的展覽就算不在 Sheet 上也照算(不是 Sheet 來的，不能因為 Sheet 沒有就排除)。
+// Sheet 之後補回這一場，下一輪同步會取消 sheetMissing 標記，就自動算回來。
+export const isSheetRemoved = (p) => p?.sheetMissing === true && p?.source === 'google-sheet'
+
 // 展覽列表預設要看哪一年：12 月起進入明年度規劃，就預設看明年；其餘月份看今年。
 // (不看資料筆數，所以一打開就是對的年份，不會因為資料還沒載入而跳來跳去)
 export function defaultListYear(today) {

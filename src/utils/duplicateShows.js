@@ -10,6 +10,7 @@
 //   名稱互包含 = 一個名稱包含另一個(各至少 4 個字)，而且開始/結束日期與分公司都相同(信心最低)
 //   信心 high = 名稱相同或只差年份，且開始日期相同；medium = 同上但開始日期不同；low = 名稱互包含
 import { isProjectClosed } from './badges'
+import { isSheetRemoved } from './tradeshowStats'
 
 // 零寬字元、方向控制字元、軟連字號、BOM 等看不見的字元
 const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g
@@ -118,7 +119,8 @@ export function findPossibleDuplicates(candidate, existing, { excludeId } = {}) 
 }
 
 // 這一組重複對統計與紀念章的影響(只是估算說明，不會改任何資料)：
-//   extraShows            場次統計、「已報名」數會多算幾場(同一組只該算 1 場)
+//   extraShows            場次統計、「已報名」數會多算幾場(同一組只該算 1 場；Google Sheet 已刪除的那筆本來就不計入統計，不算多算)
+//   excludedFromStats     已經不計入統計的筆數(Sheet 已刪除、且原本是 Sheet 同步來的)
 //   doubleAssigned        在 2 筆以上都有指派的同仁(人名 id)
 //   duplicateBadgePeople  這些同仁裡，會因為 2 筆以上都已結案而拿到重複紀念章的人(一個專案一枚章)
 export function duplicateImpact(group, today) {
@@ -129,7 +131,8 @@ export function duplicateImpact(group, today) {
     return [...c].filter(([, n]) => n >= 2).map(([id]) => id)
   }
   return {
-    extraShows: projects.length - 1,
+    extraShows: Math.max(0, projects.filter(p => !isSheetRemoved(p)).length - 1),
+    excludedFromStats: projects.filter(isSheetRemoved).length,
     doubleAssigned: count(projects),
     duplicateBadgePeople: count(projects.filter(p => isProjectClosed(p, today))),
   }

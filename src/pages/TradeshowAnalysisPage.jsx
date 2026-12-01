@@ -7,7 +7,7 @@ import { OFFICE_ORDER, sortByOfficeOrder } from '../utils/officeCurrency'
 import { perBoothRentByOffice } from '../utils/boothCost'
 import { copyTable } from '../utils/tableCopy'
 import { dateStr } from '../utils/requestUrgency'
-import { defaultAnalysisYear, boothFormatByOffice, boothSizeByOffice, costByOffice, officesOfRegions, monthlyCounts, filterByOffices } from '../utils/tradeshowStats'
+import { defaultAnalysisYear, isSheetRemoved, boothFormatByOffice, boothSizeByOffice, costByOffice, officesOfRegions, monthlyCounts, filterByOffices } from '../utils/tradeshowStats'
 import { REGIONS, resolveRegionPlanners, plannerNames, regionKeyOfOffice } from '../utils/regionPlanners'
 
 const MONTH_LABELS = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
@@ -154,7 +154,7 @@ export default function TradeshowAnalysisPage() {
   // 沒手動選年份時，今年的秀展都結束了就自動看明年(例如 2026 年 11 月底直接顯示 2027)
   const [pickedYear, setPickedYear] = useState(null)
   const [today] = useState(() => dateStr(new Date()))
-  const year = pickedYear ?? defaultAnalysisYear(projects, today)
+  const year = pickedYear ?? defaultAnalysisYear(projects.filter(p => !isSheetRemoved(p)), today)
   const setYear = setPickedYear
   const [activeSec, setActiveSec] = useState(SECTIONS[0][0])
   const [copyState, setCopyState] = useState('idle') // 'idle' | 'copied' | 'error'
@@ -195,7 +195,9 @@ export default function TradeshowAnalysisPage() {
   years.sort()
   if (isManager && !years.includes(years[years.length - 1] + 1)) years.push(years[years.length - 1] + 1)
 
-  const yearShows = projects.filter(p => p.year === year)
+  // 場次統計不含「Google Sheet 已經刪除」的場次(見 tradeshowStats.isSheetRemoved)；這些另外列在提醒裡
+  const removedShows = projects.filter(p => p.year === year && isSheetRemoved(p))
+  const yearShows = projects.filter(p => p.year === year && !isSheetRemoved(p))
   const count = yearShows.length
   const pct = target ? Math.min(100, Math.round((count / target) * 100)) : null
 
@@ -319,7 +321,7 @@ export default function TradeshowAnalysisPage() {
     return { office, target: t, count: c, rate }
   })
   // 同步時標記的「網站有、Google Sheet 已經沒有」的秀展：仍計入已報名(不自動排除)，只在這裡提醒
-  const sheetMissingShows = yearShows.filter(p => p.sheetMissing)
+  const sheetMissingShows = yearShows.filter(p => p.sheetMissing) // 這裡剩下的是手動建立、但不在 Sheet 上的場次(仍計入)
   const officeTargetRows = goalRows.filter(r => r.target != null) // 複製用：只列有設目標的
 
   // 複製成表格，貼到 PPT／Word／Excel 時會自動變成原生表格（HTML 表格 + 純文字雙格式），
@@ -514,11 +516,18 @@ export default function TradeshowAnalysisPage() {
         <p className="text-xs text-gray-500 mb-4">
           達成率 = 該分公司當年度秀展場數 ÷ 目標場數；HQ(COMPUTEX 主辦單位)獨立於 TW。Planner 依「負責人與設計師管理」設定的地區對應顯示。
         </p>
+        {removedShows.length > 0 && (
+          <div className="rounded-lg bg-gray-50 border border-gray-200 px-3 py-2.5 text-sm text-gray-600 mb-4">
+            {year} 年有 {removedShows.length} 場秀展已從 Google Sheet 刪除，<b>不計入</b>下面的場次統計：
+            {removedShows.map(p => `${p.name}（${p.office || '未分公司'}）`).join('、')}。
+            如果其實還要辦，把它補回 Sheet，下一輪同步就會自動算回來；確定不辦的，可到「展覽列表」找標示「Sheet 已無」的那一列刪除。
+          </div>
+        )}
         {sheetMissingShows.length > 0 && (
           <div className="rounded-lg bg-amber-50 px-3 py-2.5 text-sm text-amber-700 mb-4">
-            {year} 年有 {sheetMissingShows.length} 場秀展已經不在 Google Sheet 上，但仍被算進「已報名」，所以場次可能比 Sheet 多：
+            {year} 年有 {sheetMissingShows.length} 場手動建立的秀展不在 Google Sheet 上，仍計入「已報名」，所以場次可能比 Sheet 多：
             {sheetMissingShows.map(p => `${p.name}（${p.office || '未分公司'}）`).join('、')}。
-            請到「展覽列表」找標示「Sheet 已無」的那一列，確認後刪除(例如 Sheet 上改過名稱時，舊名稱那筆)。
+            請到「展覽列表」確認是否要保留。
           </div>
         )}
         {legacyTarget !== null && (
