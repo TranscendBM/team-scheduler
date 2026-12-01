@@ -48,6 +48,9 @@ export function matchPair(a, b) {
   if (!na || !nb) return null
   const sameStart = !!a.startDate && a.startDate === b.startDate
   const sameEnd = !!a.endDate && a.endDate === b.endDate
+  // 兩筆都是 Google Sheet 上「還在」的獨立一列、開始日期又不同：Sheet 自己就把它們當成兩場(例如 Advanced Engineering (AES)
+  // 在 Ghent 與 Birmingham 各辦一場)，不是重複。Sheet 改名留下的舊那筆有 sheetMissing，所以仍會被抓到。
+  if (a.source === 'google-sheet' && b.source === 'google-sheet' && !a.sheetMissing && !b.sheetMissing && !sameStart) return null
   const reasons = []
   let level = null
   const ka = nameKey(a.name), kb = nameKey(b.name)

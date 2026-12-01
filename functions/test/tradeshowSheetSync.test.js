@@ -14,6 +14,8 @@ import {
   findSheetOrphans,
   showNameKey,
   findRenameCandidate,
+  duplicateNameSet,
+  pickExistingDoc,
 } from '../index.js'
 
 test('parseCsv：一般欄位用逗號分隔，欄位內含逗號用引號包住不會被拆開', () => {
@@ -290,4 +292,62 @@ test('findRenameCandidate：名稱太短、缺資料、沒有既有資料都回 
   assert.equal(findRenameCandidate(null, [], new Set()), null)
   assert.equal(findRenameCandidate(row('X Show 2027'), undefined, new Set()), null)
   assert.equal(findRenameCandidate({ name: 'X Show 2027' }, [doc('a', 'X Show')], new Set()), null)
+})
+
+// ── 同名的多列(真實案例：Advanced Engineering (AES) 在 Ghent 5/26 與 Birmingham 11/3 各辦一場) ──
+const aesNL = { name: 'Advanced Engineering (AES)', office: 'NL', startDate: '2027-05-26', endDate: '2027-05-27' }
+const aesUK = { name: 'Advanced Engineering (AES)', office: 'UK', startDate: '2027-11-03', endDate: '2027-11-04' }
+
+test('duplicateNameSet：找出同一個分頁裡名稱重複的列，null 列略過', () => {
+  const dup = duplicateNameSet([aesNL, { name: 'DroneX' }, null, aesUK, { name: 'SIFER' }])
+  assert.deepEqual([...dup], ['Advanced Engineering (AES)'])
+  assert.equal(duplicateNameSet(undefined).size, 0)
+})
+
+test('pickExistingDoc：名稱唯一的列照舊用名稱對應文件(日期改了也對得到)', () => {
+  const docs = [{ id: 'd1', name: 'DroneX', startDate: '2027-09-01' }]
+  const hit = pickExistingDoc({ name: 'DroneX', startDate: '2027-09-28' }, docs, new Set())
+  assert.equal(hit?.id, 'd1')
+  assert.equal(pickExistingDoc({ name: 'SIFER', startDate: '2027-06-22' }, docs, new Set()), null)
+})
+
+test('pickExistingDoc：同名的兩列各自用「名稱 + 開始日期」對到自己的文件，不會互相覆蓋', () => {
+  const dup = new Set(['Advanced Engineering (AES)'])
+  const docs = [{ id: 'nl', ...aesNL }, { id: 'uk', ...aesUK }]
+  assert.equal(pickExistingDoc(aesNL, docs, dup)?.id, 'nl')
+  assert.equal(pickExistingDoc(aesUK, docs, dup)?.id, 'uk')
+})
+
+test('pickExistingDoc：同名的兩列、網站只有其中一場 → 對得到的更新，另一列對不到(= 新增一筆)', () => {
+  const dup = new Set(['Advanced Engineering (AES)'])
+  const docs = [{ id: 'uk', ...aesUK }] // 網站原本只有被蓋成 UK 11/3 的那一份
+  assert.equal(pickExistingDoc(aesUK, docs, dup)?.id, 'uk')
+  assert.equal(pickExistingDoc(aesNL, docs, dup), null)
+})
+
+test('pickExistingDoc：已被別列認走的文件不會再被認領', () => {
+  const dup = new Set(['X Show'])
+  const docs = [{ id: 'a', name: 'X Show', startDate: '2027-01-01' }]
+  assert.equal(pickExistingDoc({ name: 'X Show', startDate: '2027-01-01' }, docs, dup, new Set(['a'])), null)
+  assert.equal(pickExistingDoc({ name: 'X Show', startDate: '2027-01-01' }, docs, new Set(), new Set(['a'])), null)
+})
+
+test('pickExistingDoc：沒有資料不噴錯', () => {
+  assert.equal(pickExistingDoc({ name: 'A', startDate: '2027-01-01' }, undefined, undefined), null)
+})
+
+test('findSheetOrphans：同名的列，網站上同名卻沒被任何列對到的舊文件也算孤兒；有對到的不算', () => {
+  const dupNames = new Set(['Advanced Engineering (AES)'])
+  const sheet = new Set(['Advanced Engineering (AES)', 'DroneX'])
+  const docs = [
+    { id: 'nl', name: 'Advanced Engineering (AES)' }, { id: 'uk', name: 'Advanced Engineering (AES)' },
+    { id: 'old', name: 'Advanced Engineering (AES)' }, { id: 'dx', name: 'DroneX' },
+  ]
+  const orphans = findSheetOrphans(docs, sheet, { dupNames, touchedIds: new Set(['nl', 'uk', 'dx']) })
+  assert.deepEqual(orphans.map(d => d.id), ['old'])
+})
+
+test('findSheetOrphans：沒傳同名資訊時行為不變(只看名稱)', () => {
+  const docs = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }]
+  assert.deepEqual(findSheetOrphans(docs, new Set(['A'])).map(d => d.id), ['b'])
 })

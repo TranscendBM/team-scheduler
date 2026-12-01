@@ -1489,8 +1489,34 @@ export function mapSheetRowToProject(cells, year) {
 // (同步只新增與更新、不刪除，避免誤刪還掛著負責人指派的資料)，結果「已報名場次」比 Sheet 多。
 // 這裡用跟同步一樣的比對方式(名稱完全相同)找出這些舊資料，同步時標上 sheetMissing，
 // 畫面上就能看到哪一場、請主管決定刪除或保留。純函式：docs 是該年度的秀展文件(含 id)，sheetNames 是 Sheet 該分頁的名稱集合。
-export function findSheetOrphans(docs, sheetNames) {
-  return (docs || []).filter((d) => d && typeof d.name === 'string' && !sheetNames.has(d.name))
+// 同一個分頁裡有「名稱相同」的多列時(見 duplicateNameSet)，名稱還在 Sheet 上不代表這份文件還有對應的列：
+// 傳入 dupNames 與 touchedIds(這一輪被更新或新增的文件 id)，同名卻沒被任何列對到的舊文件也算孤兒。
+export function findSheetOrphans(docs, sheetNames, { dupNames, touchedIds } = {}) {
+  return (docs || []).filter((d) => d && typeof d.name === 'string'
+    && (!sheetNames.has(d.name) || (!!dupNames && dupNames.has(d.name) && !!touchedIds && !touchedIds.has(d.id))))
+}
+
+// ── 同名的多列 ──────────────────────────────────────────────────────────────
+// 同一個展在不同城市各辦一場時，Sheet 同一個分頁會有「名稱相同、日期不同」的兩列(例如 Advanced Engineering (AES)
+// 在 Ghent 5/26 與 Birmingham 11/3)。原本只用名稱對應文件，兩列會對到同一份文件、後面那列把前面那列蓋掉，網站只剩一場。
+// 現在：名稱在分頁裡唯一 → 照舊用名稱對應；名稱重複 → 名稱加「開始日期」一起對應，對不到就新增一筆。
+export function duplicateNameSet(parsedRows) {
+  const seen = new Set()
+  const dup = new Set()
+  for (const d of parsedRows || []) {
+    if (!d) continue
+    if (seen.has(d.name)) dup.add(d.name)
+    else seen.add(d.name)
+  }
+  return dup
+}
+
+// 這一列對應網站上的哪一份既有文件(只看名稱完全相同的)。找不到回傳 null(= 新增或辨識改名)。
+// claimedIds：這一輪已經被別列對到的文件 id，不會重複認領。
+export function pickExistingDoc(data, yearDocs, dupNames, claimedIds = new Set()) {
+  const same = (yearDocs || []).filter((d) => d && d.name === data.name && !claimedIds.has(d.id))
+  if (!dupNames || !dupNames.has(data.name)) return same[0] || null
+  return same.find((d) => d.startDate === data.startDate) || null
 }
 
 // ── 改名辨識 ──────────────────────────────────────────────────────────────────
@@ -1570,20 +1596,19 @@ export const syncTradeshowsFromSheet = onSchedule(
         const yearSnap = await db.collection('projects').where('type', '==', 'tradeshow').where('year', '==', year).get()
         yearDocs = yearSnap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
       } catch (e) {
-        logger.warn(`秀展「${tabName}」讀取既有資料失敗，這一輪不做改名辨識`, e.message)
+        // 讀不到既有資料就沒辦法判斷哪些已經存在，硬寫會重複新增，所以這一頁這一輪整個略過，下一輪再試
+        logger.warn(`秀展「${tabName}」讀取既有資料失敗，這一輪略過這一頁(不寫入)`, e.message)
+        continue
       }
-      const claimedIds = new Set()
+      const dupNames = duplicateNameSet(parsedRows) // Sheet 這一頁名稱重複的列(同一個展在不同城市各辦一場)
+      const claimedIds = new Set() // 這一輪已經對應到(更新或新增)的文件 id
       for (const data of parsedRows) {
         if (!data) { skippedRows++; continue }
         try {
-          const existing = await db.collection('projects')
-            .where('type', '==', 'tradeshow')
-            .where('year', '==', year)
-            .where('name', '==', data.name)
-            .limit(1)
-            .get()
-          if (!existing.empty) {
-            await existing.docs[0].ref.set(data, { merge: true })
+          const existing = pickExistingDoc(data, yearDocs, dupNames, claimedIds)
+          if (existing) {
+            claimedIds.add(existing.id)
+            await existing.ref.set(data, { merge: true })
             updated++
           } else {
             const renamed = findRenameCandidate(data, yearDocs, sheetNames, claimedIds)
@@ -1594,13 +1619,14 @@ export const syncTradeshowsFromSheet = onSchedule(
               updated++
               continue
             }
-            await db.collection('projects').add({
+            const addedRef = await db.collection('projects').add({
               ...data,
               assignments: [],
               status: data.status || '提案通過',
               source: 'google-sheet',
               createdAt: new Date().toISOString(),
             })
+            claimedIds.add(addedRef.id)
             created++
           }
         } catch (e) {
@@ -1614,7 +1640,7 @@ export const syncTradeshowsFromSheet = onSchedule(
         try {
           const snap = await db.collection('projects').where('type', '==', 'tradeshow').where('year', '==', year).get()
           const yearDocs = snap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
-          const orphanIds = new Set(findSheetOrphans(yearDocs, sheetNames).map((d) => d.id))
+          const orphanIds = new Set(findSheetOrphans(yearDocs, sheetNames, { dupNames, touchedIds: claimedIds }).map((d) => d.id))
           for (const d of yearDocs) {
             const isOrphan = orphanIds.has(d.id)
             if (isOrphan !== !!d.sheetMissing) await d.ref.set({ sheetMissing: isOrphan }, { merge: true })
