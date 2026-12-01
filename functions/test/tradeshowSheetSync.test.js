@@ -12,6 +12,8 @@ import {
   parseTbdMonth,
   mapSheetRowToProject,
   findSheetOrphans,
+  showNameKey,
+  findRenameCandidate,
 } from '../index.js'
 
 test('parseCsv：一般欄位用逗號分隔，欄位內含逗號用引號包住不會被拆開', () => {
@@ -234,4 +236,58 @@ test('findSheetOrphans：沒資料、沒有名稱的文件不會噴錯也不會�
   assert.deepEqual(findSheetOrphans(undefined, new Set(['x'])), [])
   assert.deepEqual(findSheetOrphans([null, { id: 'z' }, { id: 'y', name: 5 }], new Set(['x'])), [])
   assert.deepEqual(findSheetOrphans([{ id: 'a', name: 'X' }], new Set()), [{ id: 'a', name: 'X' }])
+})
+
+// ── 改名辨識(真實案例：Sheet 把 Factory Innovation Week [Feb] 2027 改成 Factory Innovation Week 2027) ──
+const doc = (id, name, o = {}) => ({ id, name, office: 'JP', startDate: '2027-02-17', endDate: '2027-02-19', ...o })
+const row = (name, o = {}) => ({ name, office: 'JP', startDate: '2027-02-17', endDate: '2027-02-19', ...o })
+
+test('showNameKey：忽略大小寫、全形、多餘空白、不可見字元、年份與頭尾符號', () => {
+  const ZW = String.fromCharCode(0x200B) // 零寬空白
+  const NL = String.fromCharCode(10) // 換行
+  assert.equal(showNameKey('  Factory' + ZW + '  Innovation' + NL + 'Week 2027 '), 'factory innovation week')
+  assert.equal(showNameKey('ＤＳＥＩ Germany - 2027'), 'dsei germany')
+})
+
+test('findRenameCandidate：Sheet 把「Factory Innovation Week [Feb] 2027」改名成「Factory Innovation Week 2027」→ 沿用舊的那一筆', () => {
+  const old = doc('old', 'Factory Innovation Week [Feb] 2027')
+  const sheetNames = new Set(['Factory Innovation Week 2027', '其他展'])
+  const hit = findRenameCandidate(row('Factory Innovation Week 2027'), [old, doc('x', '其他展', { startDate: '2027-05-01', endDate: '2027-05-02' })], sheetNames)
+  assert.equal(hit?.id, 'old')
+})
+
+test('findRenameCandidate：只差年份、或舊名稱含不可見字元，也認得出來', () => {
+  const sheetNames = new Set(['DSEI Germany 2027'])
+  assert.equal(findRenameCandidate(row('DSEI Germany 2027', { office: 'GM' }), [doc('a', 'DSEI Germany', { office: 'GM' })], sheetNames)?.id, 'a')
+  assert.equal(findRenameCandidate(row('CFMS 2027'), [doc('b', 'CFMS' + String.fromCharCode(0x200B) + ' 2027 ')], new Set(['CFMS 2027']))?.id, 'b')
+})
+
+test('findRenameCandidate：日期不同、分公司不同、名稱無關、日期待定 → 不認(照舊新增，寧可多一筆也不誤併)', () => {
+  const names = new Set(['Factory Innovation Week 2027'])
+  const r = row('Factory Innovation Week 2027')
+  assert.equal(findRenameCandidate(r, [doc('d', 'Factory Innovation Week [Feb] 2027', { startDate: '2027-02-18', endDate: '2027-02-20' })], names), null)
+  assert.equal(findRenameCandidate(r, [doc('d', 'Factory Innovation Week [Feb] 2027', { office: 'US' })], names), null)
+  assert.equal(findRenameCandidate(r, [doc('d', '完全不同的展覽')], names), null)
+  assert.equal(findRenameCandidate({ ...r, dateTbd: true }, [doc('d', 'Factory Innovation Week [Feb] 2027')], names), null)
+  assert.equal(findRenameCandidate(r, [doc('d', 'Factory Innovation Week [Feb] 2027', { dateTbd: true })], names), null)
+})
+
+test('findRenameCandidate：名稱還在 Sheet 上的文件、已被別列認走的文件，都不能被認成改名', () => {
+  const r = row('Factory Innovation Week 2027')
+  const old = doc('old', 'Factory Innovation Week [Feb] 2027')
+  assert.equal(findRenameCandidate(r, [old], new Set(['Factory Innovation Week 2027', 'Factory Innovation Week [Feb] 2027'])), null)
+  assert.equal(findRenameCandidate(r, [old], new Set(['Factory Innovation Week 2027']), new Set(['old'])), null)
+})
+
+test('findRenameCandidate：同時有兩筆符合就不確定，不認', () => {
+  const names = new Set(['Factory Innovation Week 2027'])
+  const hit = findRenameCandidate(row('Factory Innovation Week 2027'), [doc('a', 'Factory Innovation Week [Feb] 2027'), doc('b', 'Factory Innovation Week (Tokyo)')], names)
+  assert.equal(hit, null)
+})
+
+test('findRenameCandidate：名稱太短、缺資料、沒有既有資料都回 null 不噴錯', () => {
+  assert.equal(findRenameCandidate(row('AB'), [doc('a', 'AB 2027')], new Set(['AB'])), null)
+  assert.equal(findRenameCandidate(null, [], new Set()), null)
+  assert.equal(findRenameCandidate(row('X Show 2027'), undefined, new Set()), null)
+  assert.equal(findRenameCandidate({ name: 'X Show 2027' }, [doc('a', 'X Show')], new Set()), null)
 })

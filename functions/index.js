@@ -1493,14 +1493,44 @@ export function findSheetOrphans(docs, sheetNames) {
   return (docs || []).filter((d) => d && typeof d.name === 'string' && !sheetNames.has(d.name))
 }
 
+// ── 改名辨識 ──────────────────────────────────────────────────────────────────
+// 背景：同步原本只看「名稱完全相同」。Sheet 上把名稱改掉(例如 Factory Innovation Week [Feb] 2027 → Factory Innovation Week 2027)，
+// 就會新增一筆新的、舊名稱那筆留在網站(還掛著負責人指派，卻被標成 sheetMissing 仍算進場數)。
+// 現在：找不到同名的時候，若網站上有「名稱已經不在 Sheet 上」、同年、同起訖日期、分公司沒衝突、名稱互相包含或只差年份/不可見字元，
+// 而且只有唯一一筆符合，就視為同一場：直接更新那一筆(改成新名稱)，指派等 App 專屬欄位原封不動。
+// 多筆符合、日期待定、日期不同都不辨識(照舊新增)，寧可多一筆也不要誤併。
+// 名稱整理規則跟前端 src/utils/duplicateShows.js 的 nameKey 一致(兩邊是獨立部署單元，無法共用檔案)。
+const INVISIBLE_NAME_CHARS = new RegExp(`[${String.fromCharCode(0xAD)}${String.fromCharCode(0x200B)}-${String.fromCharCode(0x200F)}${String.fromCharCode(0x202A)}-${String.fromCharCode(0x202E)}${String.fromCharCode(0x2060)}-${String.fromCharCode(0x206F)}${String.fromCharCode(0xFEFF)}]`, 'g')
+export function showNameKey(name) {
+  return String(name ?? '').normalize('NFKC').replace(INVISIBLE_NAME_CHARS, '').replace(/\s+/g, ' ').trim().toLowerCase()
+    .replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—_:：,，.、/]+|[\s\-–—_:：,，.、/]+$/g, '').trim()
+}
+
+// data：Sheet 這一列轉出來的資料；yearDocs：該年度網站上的秀展文件(含 id)；sheetNames：Sheet 該分頁所有名稱；
+// claimedIds：這一輪已經被別列認走的文件 id。回傳唯一符合的舊文件，沒有或不確定回傳 null。
+export function findRenameCandidate(data, yearDocs, sheetNames, claimedIds = new Set()) {
+  if (!data || data.dateTbd || !data.startDate || !data.endDate) return null
+  const key = showNameKey(data.name)
+  if (key.length < 4) return null
+  const hits = (yearDocs || []).filter((d) => {
+    if (!d || typeof d.name !== 'string' || claimedIds.has(d.id) || sheetNames.has(d.name) || d.dateTbd) return false
+    if (d.startDate !== data.startDate || d.endDate !== data.endDate) return false
+    if (d.office && data.office && d.office !== data.office) return false
+    const k = showNameKey(d.name)
+    return k.length >= 4 && (k === key || k.includes(key) || key.includes(k))
+  })
+  return hits.length === 1 ? hits[0] : null
+}
+
 // 每 30 分鐘同步一次 Google Sheet 的秀展清單(使用者說 Sheet 會一直更新，希望不用等太久)。
 // 每個分頁(年份)各自獨立處理，單一分頁失敗(讀取異常、表頭不符預期)只跳過那一頁，
 // 不會讓其他年份的同步跟著失敗。
 //
 // 比對既有 Firestore 文件用「type + year + name 完全相同」——不是自建一個 deterministic id，
 // 這樣不管這筆秀展原本是手動在 App 建立、還是先前同步建立的，只要名稱與 Sheet 一致就會更新
-// 同一份文件，不會產生重複的秀展。代價：Sheet 上改了秀展名稱會被當成「新的一筆」，舊的那筆
-// 會留著不再更新(不自動刪除，避免同步腳本誤刪資料)，這是已知、刻意的取捨。
+// 同一份文件，不會產生重複的秀展。Sheet 上改了秀展名稱時，會用 findRenameCandidate 認出「同一場改名」(同年、同起訖日期、
+// 名稱相近、只有唯一一筆)並沿用原本那一筆；認不出來的才當成新的一筆，舊的那筆會留著不再更新(不自動刪除，避免誤刪資料)。
 //
 // 每筆更新一律用 { merge: true }，只寫入 Sheet 有提供的欄位，assignments/artworkDone/
 // boothSize 等 App 專屬欄位完全不會被這裡的寫入動到。
@@ -1532,11 +1562,19 @@ export const syncTradeshowsFromSheet = onSchedule(
         continue
       }
 
-      const sheetNames = new Set() // 這個分頁(年份)在 Sheet 上的所有秀展名稱，用來找出網站上多出來的舊資料
-      for (const cells of rows.slice(1)) {
-        const data = mapSheetRowToProject(cells, year)
+      // 先把整頁解析完：sheetNames 是這個分頁(年份)在 Sheet 上的所有秀展名稱，用來找出網站上多出來的舊資料，也用來辨識改名
+      const parsedRows = rows.slice(1).map((cells) => mapSheetRowToProject(cells, year))
+      const sheetNames = new Set(parsedRows.filter(Boolean).map((d) => d.name))
+      let yearDocs = []
+      try {
+        const yearSnap = await db.collection('projects').where('type', '==', 'tradeshow').where('year', '==', year).get()
+        yearDocs = yearSnap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
+      } catch (e) {
+        logger.warn(`秀展「${tabName}」讀取既有資料失敗，這一輪不做改名辨識`, e.message)
+      }
+      const claimedIds = new Set()
+      for (const data of parsedRows) {
         if (!data) { skippedRows++; continue }
-        sheetNames.add(data.name)
         try {
           const existing = await db.collection('projects')
             .where('type', '==', 'tradeshow')
@@ -1548,6 +1586,14 @@ export const syncTradeshowsFromSheet = onSchedule(
             await existing.docs[0].ref.set(data, { merge: true })
             updated++
           } else {
+            const renamed = findRenameCandidate(data, yearDocs, sheetNames, claimedIds)
+            if (renamed) {
+              claimedIds.add(renamed.id)
+              await renamed.ref.set(data, { merge: true })
+              logger.info('秀展同步：Sheet 上改了名稱，沿用原本那一筆(保留指派)', { id: renamed.id, from: renamed.name, to: data.name })
+              updated++
+              continue
+            }
             await db.collection('projects').add({
               ...data,
               assignments: [],
