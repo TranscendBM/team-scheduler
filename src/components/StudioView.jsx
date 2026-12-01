@@ -7,7 +7,7 @@ import { personModelUrl } from '../utils/avatarManifest'
 import { derivePresence, PRESENCE_STYLE } from '../utils/presence'
 import { deriveBadges } from '../utils/badges'
 import { isNewProductPlanner, plannerNewProducts } from '../utils/newProductPlanner'
-import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, memberRotation, memberStarredRequests, memberWeekRequests, cardSummary } from '../utils/memberProfile'
+import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, memberRotation, memberStarredRequests, memberWeekRequests, memberAttention, cardSummary } from '../utils/memberProfile'
 
 const GRAY = '#86868b'
 const EXPAND_KEY = 'ts-studio-expanded'
@@ -53,14 +53,17 @@ export default function StudioView({ people, projects, leaves, outings, users = 
     const year = Number(String(today).slice(0, 4))
     const designer = person.role === 'designer'
     const npAll = person.role === 'planner' && isNewProductPlanner(npPlanner, { email: loginEmail || person.email, names: [person.name] })
+    // 設計師=他負責分類的新品；被指定為「新品上官網負責 Planner」的人=全部新品(資料是他在維護)
+    const npList = designer ? memberNewProducts(person, newProducts, ownerDocs, { email: loginEmail })
+      : (npAll ? plannerNewProducts(newProducts).active : [])
     return {
       today,
       contactEmail: person.email || '',
       schedule: upcomingSchedule({ personId: person.id, leaves, outings, today }),
       categories: designer ? ownedCategories(person, ownerDocs, { email: loginEmail }) : [],
-      // 設計師=他負責分類的新品；被指定為「新品上官網負責 Planner」的人=全部新品(資料是他在維護)
-      newProducts: designer ? memberNewProducts(person, newProducts, ownerDocs, { email: loginEmail })
-        : (npAll ? plannerNewProducts(newProducts).active : []),
+      newProducts: npList,
+      // 面板最上面的「需要留意」：他手上逾期/今天到期/本週交/待確認的需求(需求只有主管讀得到，非主管只會有新品)與逾期、即將上線的新品
+      attention: memberAttention(person, designer ? activeRequests : [], npList, { email: loginEmail, today }),
       newProductsAll: npAll,
       regions: memberRegions(person, regionConfig, people, [year, year + 1]),
       // 設計輪值(本月起三個月)與主管標了星號的客製化需求(只有主管讀得到，非主管這裡是空的)

@@ -3,7 +3,7 @@
 import { addDays, weekRange } from './tradeshowCountdown'
 import { isOwnerMe, ownersForProduct, subLabelOf } from './productLineOwners'
 import { resolveRegionPlanners, REGIONS } from './regionPlanners'
-import { isLive, sortByLaunch, categoryMeta } from './newProducts'
+import { isLive, sortByLaunch, categoryMeta, launchStatus, launchLabel } from './newProducts'
 import { TRACKS, ownersOf, shiftMonth, monthLabel, currentMonthKey } from './designRotation'
 import { ACTIVE_STATUSES } from './requestConstants'
 import { overdueDays } from './requestActions'
@@ -78,14 +78,50 @@ const assignedToPerson = (r, person, email) => {
     || (myName && (r.assignedDesignersNames || []).some(n => low(n) === myName)))
 }
 
+// 一件進行中的需求，今天看起來該被留意的原因(日期與流程狀態，跟星號/重要程度無關)：
+//   逾期 N 天(只看已發稿、設計中，交期隔天才算，跟總表一致) → 今天到期 → 本週交(今天之後、本週日以前) → 待確認(設計稿已送出、等 Planner 確認)
+// 沒有需要留意的原因回傳 null。→ { label, tone: 'overdue' | 'today' | 'soon' | 'now' }
+export function requestDueTag(r, today) {
+  if (!r || !today || !ACTIVE_STATUSES.includes(r.status)) return null
+  if (r.status === 'reviewing') return { label: '待確認', tone: 'now' }
+  const late = overdueDays(r, today)
+  if (late > 0) return { label: `逾期 ${late} 天`, tone: 'overdue' }
+  if (!r.dueDate) return null
+  if (r.dueDate === today) return { label: '今天到期', tone: 'today' }
+  if (r.dueDate > today && r.dueDate <= weekRange(today)[1]) return { label: '本週交', tone: 'soon' }
+  return null
+}
+
 export function memberStarredRequests(person, requests, { email, today } = {}) {
   return (requests || [])
     .filter(r => r?.important && ACTIVE_STATUSES.includes(r.status) && assignedToPerson(r, person, email))
     .map(r => ({
       id: r.id, name: r.projectName || r.title || '(未命名)', region: r.region || '', dueDate: r.dueDate || '', status: r.status,
       late: today ? overdueDays(r, today) : 0,
+      tag: requestDueTag(r, today), // 日期/流程上的提醒，跟星號(重要程度)分開呈現
     }))
     .sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || a.name.localeCompare(b.name))
+}
+
+// 同仁面板最上面的「需要留意」：這個人手上逾期、今天到期、本週交、待確認的需求，加上逾期或即將上線的新品。
+// 需求只有主管讀得到全部，非主管 requests 傳空陣列就只會有新品。星號只當「重要」記號帶著，不影響順序與統計。
+// → [{ key, kind: 'request' | 'newProduct', id, title, label, tone, date, starred }]，依 逾期 → 今天 → 本週/即將 → 待確認 排序
+const ATTENTION_ORDER = { overdue: 0, today: 1, soon: 2, now: 3 }
+export function memberAttention(person, requests, newProducts, { email, today } = {}) {
+  if (!today) return []
+  const rows = []
+  for (const r of requests || []) {
+    if (!r || !assignedToPerson(r, person, email)) continue
+    const tag = requestDueTag(r, today)
+    if (!tag) continue
+    rows.push({ key: `req-${r.id}`, kind: 'request', id: r.id, title: r.projectName || r.title || '(未命名)', label: tag.label, tone: tag.tone, date: r.dueDate || '', starred: !!r.important })
+  }
+  for (const p of newProducts || []) {
+    const st = launchStatus(p, today)
+    if (!st || st.tone === 'ok') continue
+    rows.push({ key: `np-${p.id}`, kind: 'newProduct', id: p.id, title: p.model || '(未填型號)', label: launchLabel(st), tone: st.tone === 'overdue' ? 'overdue' : st.today ? 'today' : 'soon', date: p.launchDate || '', starred: false })
+  }
+  return rows.sort((a, b) => (ATTENTION_ORDER[a.tone] - ATTENTION_ORDER[b.tone]) || (a.date || '9999').localeCompare(b.date || '9999') || a.title.localeCompare(b.title))
 }
 
 // 這位設計師手上(還沒結案)的需求：本週交期的件數(週一~週日，不含已逾期的)與已逾期的件數。

@@ -13,6 +13,29 @@
 //  - 日期待定(dateTbd)、沒有任何日期的專案不發章
 export const BADGE_TYPES = ['tradeshow', 'event', 'award', 'design', 'seasonal_kv']
 
+// 章面用的專案縮寫(專案沒有圖片時用文字辨識)：去掉年份與符號後，
+//   中文取前 2 字(「2026 台灣精品獎」→「台灣」、「尾牙」→「尾牙」)；
+//   英文第一個詞是 2~5 碼大寫縮寫就直接用(「DSEI Germany 2027」→「DSEI」、「EE Awards Asia」→「EE」)，
+//   否則多個詞取前 3 個詞的字首(「Computex Taipei」→「CT」)，單一詞取前 3 個字母。
+// 沒有可用文字回傳空字串(章面就只顯示專案類型圖示)。
+const CJK = /[\u3400-\u9fff\uf900-\ufaff]/
+export function projectAbbr(name) {
+  const cleaned = String(name || '').normalize('NFKC')
+    .replace(/[()[\]{}"'·,.:;!?\-–—_/\\|+&*#@~<>「」『』【】《》（）、，。：；！？]/g, ' ')
+    .replace(/\b(19|20)\d{2}\b/g, ' ')
+    .replace(/(^|\s)\d+(?=\s|$)/g, ' ')
+    .trim()
+  const tokens = cleaned.split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return ''
+  const first = tokens[0]
+  const cjk = Array.from(first).filter(c => CJK.test(c)).slice(0, 2).join('')
+  if (cjk) return cjk
+  if (/^[A-Za-z0-9]{2,5}$/.test(first) && first === first.toUpperCase()) return first
+  const latin = tokens.filter(t => /^[A-Za-z]/.test(t))
+  if (latin.length >= 2) return latin.slice(0, 3).map(t => t[0].toUpperCase()).join('')
+  return first.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase()
+}
+
 export const BADGE_TYPE_LABEL = { tradeshow: '展覽', event: '活動', award: '報獎', design: '設計', seasonal_kv: '設計' }
 
 // 紀念章的分類(工作室面板依這個分組)：順序固定；季節 KV 歸在「設計」。icon 是 Google Material Symbols(見 components/MaterialIcon.jsx)
@@ -59,7 +82,7 @@ export function deriveBadges({ projects, personId, today }) {
     seen.add(id)
     const closeDate = badgeCloseDate(p) || p.endDate || p.startDate || ''
     out.push({
-      id, projectId: p.id, name: p.name || '(未命名)', type: p.type,
+      id, projectId: p.id, name: p.name || '(未命名)', type: p.type, abbr: projectAbbr(p.name),
       year: Number(p.year) || Number(String(closeDate).slice(0, 4)) || 0,
       closeDate, role: a.role || '',
     })

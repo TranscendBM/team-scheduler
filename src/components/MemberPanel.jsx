@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { withOpen } from '../utils/openLink'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
@@ -8,17 +8,35 @@ import BadgeShelf from './BadgeShelf'
 import { PRESENCE_STYLE } from '../utils/presence'
 import { categoryMeta, launchStatus, launchLabel, stageMeta } from '../utils/newProducts'
 import { statusMeta } from '../utils/requestConstants'
+import { shortDate } from '../utils/attention'
 
 const GRAY = '#86868b'
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", "Microsoft JhengHei", sans-serif'
 
-function Section({ title, hint, children }) {
+// 日期與流程狀態的標籤顏色(跟首頁待處理清單同一套)；星號是「重要程度」，不用這組顏色
+const TONE = {
+  overdue: { color: '#D70015', bg: 'rgba(255,59,48,0.10)' },
+  today: { color: '#B25000', bg: 'rgba(255,149,0,0.20)' },
+  soon: { color: '#C77700', bg: 'rgba(255,149,0,0.12)' },
+  now: { color: '#007AFF', bg: 'rgba(0,122,255,0.10)' },
+}
+
+// 可收合的區塊：標題整列是按鈕(手機好點)，defaultOpen 決定一開始展開還是收起；收起時內容不渲染
+function Section({ title, hint, count, defaultOpen = true, children }) {
+  const [open, setOpen] = useState(defaultOpen)
+  const bodyId = useId()
   return (
     <section className="mt-7">
       <h3 className="text-base font-semibold text-[#1d1d1f]">
-        {title}{hint && <span className="ml-2 text-xs font-normal" style={{ color: GRAY }}>{hint}</span>}
+        <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} aria-controls={bodyId}
+          className="flex w-full items-baseline gap-2 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]">
+          <span className="inline-block text-[#c7c7cc] text-sm leading-none transition-transform" style={{ transform: open ? 'rotate(90deg)' : 'none' }} aria-hidden="true">›</span>
+          <span>{title}</span>
+          {count > 0 && <span className="text-xs font-normal tabular-nums" style={{ color: GRAY }}>{count}</span>}
+          {hint && <span className="text-xs font-normal min-w-0 truncate" style={{ color: GRAY }}>{hint}</span>}
+        </button>
       </h3>
-      {children}
+      {open && <div id={bodyId}>{children}</div>}
     </section>
   )
 }
@@ -30,10 +48,11 @@ const Chip = ({ children }) => (
 // 工作室點選某位同事後的面板：手機是從底部滑出的抽屜，桌面是右側的寬面板。
 // 內容：可旋轉的 3D 角色(這時才載入模型)、友善狀態、負責範圍(只有 Planner 的地區；設計師的產品線負責人不放在這裡)、
 // 近期行程(休息/出差/外出)、他近期負責的工作(進行中與即將開始，含職務與地點)、設計輪值、標了星號的客製化需求(只有主管看得到)、
-// 新品上官網(設計師)、專案紀念章(全部，不顯示總數)。
+// 新品上官網(設計師)、專案紀念章(最近 6 枚，其餘展開；不顯示總數)。
+// 最上面是「需要留意」(逾期、今天到期、本週交、待確認)；專案、輪值、星號需求、新品等分區都可以收合。
 // 用 portal 掛在 body 底下，不受毛玻璃卡片的 backdrop-filter 影響。
 export default function MemberPanel({ person, items, modelUrl, presence, badges, extra = {}, onClose }) {
-  const { today, contactEmail, schedule = [], newProducts = [], regions = [], rotation = [], starred = [], newProductsAll = false } = extra
+  const { today, contactEmail, schedule = [], newProducts = [], regions = [], rotation = [], starred = [], newProductsAll = false, attention = [] } = extra
   const [failedUrl, setFailedUrl] = useState('')
   // 載入失敗時留一筆主控台紀錄(網址)，面板上也會直接說明原因，不再只是安靜地退回圓圈
   const failModel = useCallback(() => { console.warn('部門工作室：3D 角色載入失敗', modelUrl); setFailedUrl(modelUrl) }, [modelUrl])
@@ -91,6 +110,33 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
               className="w-9 h-9 rounded-full bg-black/5 hover:bg-black/10 text-gray-600 text-xl leading-none flex-shrink-0 transition-colors">×</button>
           </div>
 
+          {attention.length > 0 && (
+            <Section title="需要留意" hint="逾期、今天到期、本週交、待確認" count={attention.length}>
+              <ul className="mt-2 border-t border-black/5">
+                {attention.map(a => {
+                  const t = TONE[a.tone] || TONE.now
+                  const isReq = a.kind === 'request'
+                  return (
+                    <li key={a.key} className="border-b border-black/5 last:border-b-0">
+                      <Link to={withOpen(isReq ? '/requests' : '/new-products', a.id)} className="flex items-center gap-2.5 py-3 hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
+                        <span className="text-xs font-medium rounded-full px-2 py-0.5 whitespace-nowrap flex-shrink-0 min-w-[5.25rem] text-center" style={{ color: t.color, background: t.bg }}>{a.label}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm text-[#1d1d1f] break-words">
+                            {a.starred && <span className="text-[#FFB800] mr-1" role="img" aria-label="重要案件">★</span>}{a.title}
+                          </span>
+                          <span className="block text-note mt-0.5" style={{ color: GRAY }}>
+                            {isReq ? '需求' : '新品上官網'}{a.date ? `・${shortDate(a.date, today)} ${isReq ? '交' : '上線'}` : ''}
+                          </span>
+                        </span>
+                        <span className="text-[#c7c7cc] text-sm leading-none" aria-hidden="true">›</span>
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
+            </Section>
+          )}
+
           {hasScope && (
             <Section title="負責範圍" hint="負責地區">
               <div className="flex flex-wrap gap-1.5 mt-2.5">
@@ -139,7 +185,7 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
           </Section>
 
           {isDesigner && rotation.length > 0 && (
-            <Section title="輪值" hint="Transcend Info・IG・工控 DM・本月起三個月">
+            <Section title="輪值" hint="Transcend Info・IG・工控 DM・本月起三個月" count={rotation.length} defaultOpen={false}>
               <ul className="mt-2 border-t border-black/5">
                 {rotation.map(r => (
                   <li key={r.month} className="flex items-center gap-3 py-2.5 border-b border-black/5 last:border-b-0 text-sm">
@@ -153,19 +199,22 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
           )}
 
           {isDesigner && starred.length > 0 && (
-            <Section title="重點客製化需求" hint="已標星號・還沒結案">
+            <Section title="重點客製化需求" hint="已標星號・還沒結案" count={starred.length}>
+              <p className="text-note mt-1" style={{ color: GRAY }}>★ 只代表重要程度；逾期、本週交等日期與流程狀態另外標示。</p>
               <ul className="mt-2 border-t border-black/5">
                 {starred.map(r => (
                   <li key={r.id} className="border-b border-black/5 last:border-b-0">
                     <Link to={withOpen('/requests', r.id)} className="flex items-start gap-2.5 py-3 hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
-                      <span className="text-[#FFB800] text-sm leading-5 flex-shrink-0" aria-label="已標星號">★</span>
+                      <span className="text-[#FFB800] text-sm leading-5 flex-shrink-0" role="img" aria-label="重要案件">★</span>
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm text-[#1d1d1f] break-words">{r.name}</span>
                         <span className="block text-note mt-0.5" style={{ color: GRAY }}>{[r.region, statusMeta(r.status).label].filter(Boolean).join('・')}</span>
                       </span>
                       <span className="text-right whitespace-nowrap flex-shrink-0">
-                        <span className="block text-xs tabular-nums text-[#1d1d1f]">{r.dueDate ? `${r.dueDate.slice(5).replace('-', '/')} 交` : '交期未填'}</span>
-                        {r.late > 0 && <span className="block text-note mt-0.5 text-[#D70015]">逾期 {r.late} 天</span>}
+                        <span className="block text-xs tabular-nums text-[#1d1d1f]">{r.dueDate ? `${shortDate(r.dueDate, today)} 交` : '交期未填'}</span>
+                        {r.tag && (
+                          <span className="inline-block mt-0.5 text-note font-medium rounded-full px-1.5 py-0.5" style={{ color: (TONE[r.tag.tone] || TONE.now).color, background: (TONE[r.tag.tone] || TONE.now).bg }}>{r.tag.label}</span>
+                        )}
                       </span>
                       <span className="text-[#c7c7cc] text-sm leading-none mt-1" aria-hidden="true">›</span>
                     </Link>
@@ -176,7 +225,7 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
           )}
 
           {newProducts.length > 0 && (
-            <Section title="新品上官網" hint={newProductsAll ? '全部新品(由他維護)・進行中' : '他負責的新品・進行中'}>
+            <Section title="新品上官網" hint={newProductsAll ? '全部新品(由他維護)・進行中' : '他負責的新品・進行中'} count={newProducts.length} defaultOpen={newProducts.length <= 4}>
               <ul className="mt-2 border-t border-black/5">
                 {newProducts.slice(0, 12).map(p => {
                   const lst = launchStatus(p, today)
@@ -205,7 +254,7 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
           )}
 
           <div className="mt-8 pb-2">
-            <BadgeShelf badges={badges} title="專案紀念章" defaultAll grouped emptyText="這位同事還沒有結案的專案紀念章。" />
+            <BadgeShelf badges={badges} title="專案紀念章" grouped emptyText="這位同事還沒有結案的專案紀念章。" />
           </div>
         </div>
       </div>
