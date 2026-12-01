@@ -22,6 +22,7 @@ export function useStudioData({ enabled = true, isManager = false, detail = fals
   const [npPlanner, setNpPlanner] = useState(null) // 新品上官網負責 Planner(settings/newProductPlanner)
   const [rotations, setRotations] = useState([])
   const [activeRequests, setActiveRequests] = useState([])
+  const [pendingRequests, setPendingRequests] = useState([]) // 待審核的需求(只有主管讀得到，首頁「待處理」要算件數)
   const [manifest, setManifest] = useState(EMPTY_MANIFEST)
 
   useEffect(() => {
@@ -42,6 +43,7 @@ export function useStudioData({ enabled = true, isManager = false, detail = fals
       unsubs.push(onSnapshot(collection(db, 'designRotations'), s => setRotations(rows(s))))
       if (isManager) {
         unsubs.push(onSnapshot(query(collection(db, 'requests'), where('status', 'in', ACTIVE_STATUSES)), s => setActiveRequests(rows(s))))
+        unsubs.push(onSnapshot(query(collection(db, 'requests'), where('status', '==', 'pending')), s => setPendingRequests(rows(s))))
       }
     }
     return () => unsubs.forEach(u => u())
@@ -53,5 +55,5 @@ export function useStudioData({ enabled = true, isManager = false, detail = fals
     return () => { alive = false }
   }, [enabled])
 
-  return { people, projects, leaves, outings, users, manifest, newProducts, ownerDocs, regionConfig, npPlanner, rotations, activeRequests }
+  return { people, projects, leaves, outings, users, manifest, newProducts, ownerDocs, regionConfig, npPlanner, rotations, activeRequests, pendingRequests }
 }

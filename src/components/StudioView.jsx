@@ -9,6 +9,10 @@ import { isNewProductPlanner, plannerNewProducts } from '../utils/newProductPlan
 import { upcomingSchedule, ownedCategories, memberNewProducts, memberRegions, memberRotation, memberStarredRequests, memberWeekRequests, cardSummary } from '../utils/memberProfile'
 
 const GRAY = '#86868b'
+const EXPAND_KEY = 'ts-studio-expanded'
+// 精簡/展開的選擇記在這台瀏覽器(讀寫失敗就用預設：精簡)
+const loadExpanded = () => { try { return localStorage.getItem(EXPAND_KEY) === '1' } catch { return false } }
+const saveExpanded = (v) => { try { localStorage.setItem(EXPAND_KEY, v ? '1' : '0') } catch { /* 忽略 */ } }
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", "Microsoft JhengHei", sans-serif'
 
 // 部門工作室(純顯示元件：資料由外面傳進來，方便測試與預覽)。
@@ -16,6 +20,8 @@ const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "
 // 只有設計師與 Planner 會出現(他部門申請人、沒有名冊資料的主管不在工作室裡)。
 export default function StudioView({ people, projects, leaves, outings, users = [], manifest, today, newProducts = [], ownerDocs = [], regionConfig = null, npPlanner = null, rotations = [], activeRequests = [], isManager = false }) {
   const [selectedId, setSelectedId] = useState(null)
+  const [expanded, setExpandedState] = useState(loadExpanded)
+  const setExpanded = (v) => { setExpandedState(v); saveExpanded(v) }
   const rows = useMemo(() => buildTeamHighlights({ people, projects, today }), [people, projects, today])
 
   // 人員管理的公司信箱 ↔ 登入帳號的通知信箱，用來找 3D 頭像(只有主管讀得到 users，其他人靠成員資料上的連結或專案內清單)
@@ -61,11 +67,46 @@ export default function StudioView({ people, projects, leaves, outings, users = 
       </div>
 
       <div className="relative">
-        <h2 className="text-2xl leading-tight font-semibold tracking-tight text-[#1d1d1f]">部門工作室</h2>
-        <p className="text-sm mt-1 mb-6" style={{ color: GRAY }}>點選同事，看看他近期負責的工作與專案紀念章</p>
+        <div className="flex items-start justify-between gap-3 mb-4">
+          <div className="min-w-0">
+            <h2 className="text-xl sm:text-2xl leading-tight font-semibold tracking-tight text-[#1d1d1f]">部門工作室</h2>
+            <p className="text-sm mt-1" style={{ color: GRAY }}>點選同事，看看他近期負責的工作與專案紀念章</p>
+          </div>
+          {rows.length > 0 && (
+            <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}
+              className="flex-shrink-0 text-sm font-medium text-[#007AFF] rounded-full px-3 py-1.5 bg-white/70 hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]">
+              {expanded ? '收合' : '展開詳細'}
+            </button>
+          )}
+        </div>
 
         {rows.length === 0 ? (
           <p className="text-sm" style={{ color: GRAY }}>還沒有成員資料。</p>
+        ) : !expanded ? (
+          // 精簡：一排角色(頭像、名字、狀態)，手機可橫向滑動；點角色一樣開詳細面板
+          <ul className="flex gap-3 overflow-x-auto pb-2 -mx-1 px-1 snap-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible">
+            {rows.map(({ person, ongoingCount }) => {
+              const presence = presenceOf(person)
+              const ps = presence ? PRESENCE_STYLE[presence.kind] : null
+              return (
+                <li key={person.id} className="flex-shrink-0 w-[96px] sm:w-[104px] snap-start">
+                  <button type="button" onClick={() => setSelectedId(person.id)}
+                    aria-label={`${person.name}，${person.role === 'designer' ? '設計師' : 'Planner'}${presence ? `，${presence.label}` : ''}，點選查看詳細`}
+                    className="studio-tile w-full text-center rounded-[18px] px-1.5 pt-2 pb-2.5 bg-white/90 ring-1 ring-white/70 shadow-[0_4px_16px_rgba(0,0,0,0.05)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]">
+                    <div className="h-[72px] flex items-end justify-center">
+                      <MemberThumb name={person.name} modelUrl={modelOf(person)} person={person} manifest={manifest}
+                        imgClass="max-h-full max-w-full object-contain select-none"
+                        fallbackClass="w-14 h-14 text-xl" />
+                    </div>
+                    <p className="text-sm font-semibold text-[#1d1d1f] mt-1 truncate">{person.name}</p>
+                    <p className="text-note mt-0.5 truncate" style={{ color: presence && ps ? ps.color : ongoingCount > 0 ? '#007AFF' : GRAY }}>
+                      {presence ? presence.label : ongoingCount > 0 ? `進行中 ${ongoingCount}` : person.role === 'designer' ? '設計師' : 'Planner'}
+                    </p>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
         ) : (
           <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
             {rows.map(({ person, items, ongoingCount }) => {

@@ -22,6 +22,7 @@ import { NP_PLANNER_PATH, isNewProductPlanner, plannerNewProducts } from '../uti
 import BadgeShelf from '../components/BadgeShelf'
 import { useCelebration } from '../components/Celebration'
 import { buildUpNext } from '../utils/upNext'
+import { buildManagerAttention } from '../utils/attention'
 import { memberRotation } from '../utils/memberProfile'
 import { deriveBadges, diffNewBadges, loadSeenBadges, saveSeenBadges } from '../utils/badges'
 import { buildCompanionMessages, avatarKey, avatarKeys } from '../utils/companionMessages'
@@ -191,6 +192,12 @@ export default function DashboardPage() {
   const activeNewProducts = sortByLaunch(newProducts.filter(p => !isLive(p)))
   const newProductAttention = countLaunchAttention(activeNewProducts, npToday) // { overdue, soon } 分開統計
 
+  // 主管首頁最上面的「待處理與近期交期」：待審核、逾期/今天到期/即將到期的需求、新品、7 天內開展的秀展(都只用主管讀得到的資料)
+  const nameOfDesigner = (e) => studio.users.find(u => u.id === e)?.displayName || String(e || '').split('@')[0]
+  const managerAttention = role === 'manager'
+    ? buildManagerAttention({ today, pendingCount: studio.pendingRequests.length, activeRequests: studio.activeRequests, newProducts: activeNewProducts, shows: companyUpcomingShows, nameOf: nameOfDesigner })
+    : []
+
   // 主管：未來一個月的休假預排
   const in30 = addDaysStr(30)
   const upcomingLeaves = role === 'manager'
@@ -210,7 +217,7 @@ export default function DashboardPage() {
     ? sortByLaunch(newProducts.filter(p => !isLive(p) && ownersForProduct(p, ownerDocs).owners.some(o => isOwnerMe(o, { email, names: myNames }))))
     : (npPlannerView ? npPlannerView.active : [])
   const myRotation = role === 'designer' ? memberRotation({ name: me?.name || user?.displayName }, rotations, { email, todayMonth: today.slice(0, 7), months: 2 }) : []
-  const upNext = isTeamMember ? buildUpNext({ today, assignedRequests, ongoingShows, upcomingShows, myProjects, newProducts: myNewProducts, rotation: myRotation }) : []
+  const upNext = isTeamMember ? buildUpNext({ today, assignedRequests, reviewingRequests: role === 'planner' ? myRequests.filter(r => r.status === 'reviewing') : [], limit: 60, ongoingShows, upcomingShows, myProjects, newProducts: myNewProducts, rotation: myRotation }) : []
   const meId = me?.id || ''
   const myBadges = meId ? deriveBadges({ projects, personId: meId, today }) : []
   // 這台裝置上看過哪些章：只有「之後新增」的才算新章；第一次只建立基準，不會把過去的章當成新的。
@@ -246,6 +253,7 @@ export default function DashboardPage() {
 
       {/* 接下來 / 專案紀念章 / 部門工作室預覽(組員專屬；他部門申請人與主管不顯示接下來與預覽) */}
       {isTeamMember && <UpNextCard items={upNext} />}
+      {role === 'manager' && <UpNextCard items={managerAttention} emptyText="目前沒有逾期或即將到期的事項。" />}
       {role === 'designer' && <MyNewProductsCard items={myNewProducts} today={today} />}
       {/* 新品上官網負責 Planner：全部新品的準備進度(各階段件數、逾期提醒、清單)，資料是他在維護 */}
       {isNpPlanner && (
