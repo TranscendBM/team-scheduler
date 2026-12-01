@@ -529,6 +529,58 @@ export const getSharedRequest = onCall({ region: 'asia-east1' }, async (request)
   return getSharedRequestCore(db, callerEmail, request.data)
 })
 
+// ── 新聞稿(ts-press 是另一個 Firebase 專案)：進行中的新聞稿 ──────────────────────
+// 由這支 Function 帶共用金鑰(PRESS_API_KEY)去讀 ts-press 的唯讀介面 pressInProgress，
+// 瀏覽器不直接碰那支介面、金鑰也不會進前端。介面只回標題/類別/計畫發送日/負責人，
+// 不含收件人與信件內容。主管看全部；設計師與 Planner 只看到負責人是自己的；他部門申請人不能看。
+const PRESS_API_KEY = defineSecret('PRESS_API_KEY') // 要跟 ts-press 專案裡同名的金鑰一致
+const PRESS_API_URL = 'https://asia-east1-ts-press.cloudfunctions.net/pressInProgress'
+const PRESS_FETCH_TIMEOUT_MS = 15000
+
+function normName(s) { return String(s || '').trim().toLowerCase() }
+
+export async function getPressInProgressCore(firestoreDb, callerEmail, { apiKey, fetchImpl = fetch } = {}) {
+  if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
+  const userSnap = await firestoreDb.collection('users').doc(callerEmail).get()
+  if (!userSnap.exists) throw new HttpsError('permission-denied', '沒有權限')
+  const u = userSnap.data()
+  if (u.active === false || !['manager', 'designer', 'planner'].includes(u.role)) {
+    throw new HttpsError('permission-denied', '沒有權限')
+  }
+  if (!apiKey) throw new HttpsError('failed-precondition', '尚未設定新聞稿讀取金鑰')
+
+  let body
+  try {
+    const res = await fetchImpl(PRESS_API_URL, {
+      headers: { 'x-api-key': apiKey },
+      signal: AbortSignal.timeout(PRESS_FETCH_TIMEOUT_MS),
+    })
+    if (!res.ok) throw new Error('status ' + res.status)
+    body = await res.json()
+  } catch (e) {
+    logger.warn('讀取 ts-press 進行中新聞稿失敗', { error: e.message })
+    throw new HttpsError('unavailable', '暫時讀不到新聞稿資料')
+  }
+  let items = Array.isArray(body?.items) ? body.items : []
+  if (u.role !== 'manager') {
+    const myEmails = new Set([callerEmail, normName(u.notifyEmail)].filter(Boolean))
+    const myName = normName(u.displayName)
+    items = items.filter(p => myEmails.has(normName(p.ownerEmail)) || (myName && normName(p.ownerName) === myName))
+  }
+  items = items
+    .map(p => ({
+      id: String(p.id || ''), title: String(p.title || ''), category: String(p.category || ''),
+      scheduledDate: String(p.scheduledDate || ''), ownerName: String(p.ownerName || ''),
+    }))
+    .sort((a, b) => (a.scheduledDate || '9999').localeCompare(b.scheduledDate || '9999'))
+  return { items }
+}
+
+export const getPressInProgress = onCall({ region: 'asia-east1', secrets: [PRESS_API_KEY] }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return getPressInProgressCore(db, callerEmail, { apiKey: PRESS_API_KEY.value() })
+})
+
 // 寄件身份：改用公司 mail2000 信箱（email.transcend-info.com），不再用個人 Gmail 過渡方案。
 // 用公司網域寄信對公司內部收件者而言天生比外部 Gmail 更不容易被判 spam
 // （SPF 已涵蓋這台主機，詳見 MAIL2000_README.md）。

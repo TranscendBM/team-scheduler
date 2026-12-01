@@ -15,6 +15,7 @@ import { useStudioData } from '../utils/useStudioData'
 import UpNextCard from '../components/UpNextCard'
 import MyNewProductsCard from '../components/MyNewProductsCard'
 import NewProductPipeline from '../components/NewProductPipeline'
+import PressInProgressCard from '../components/PressInProgressCard'
 import { ownersForProduct, isOwnerMe } from '../utils/productLineOwners'
 import { NP_PLANNER_PATH, isNewProductPlanner, plannerNewProducts } from '../utils/newProductPlanner'
 import BadgeShelf from '../components/BadgeShelf'
@@ -249,6 +250,8 @@ export default function DashboardPage() {
       {isNpPlanner && (
         <NewProductPipeline products={npPlannerView.active} liveCount={npPlannerView.liveCount} today={today} limit={10} />
       )}
+      {/* 進行中的新聞稿(ts-press)：組員只看到自己負責的，沒有就不顯示；主管的在下方主管區塊 */}
+      {isTeamMember && <PressInProgressCard today={today} isManager={false} />}
       {me && role !== 'requester' && (
         <div className="mb-6 rounded-[22px] bg-white p-5 ring-1 ring-black/5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
           <BadgeShelf badges={myBadges} newIds={newBadgeIds} />
@@ -341,6 +344,7 @@ export default function DashboardPage() {
       {role === 'manager' && (
         <>
           <NewProductPipeline products={activeNewProducts} today={npToday} />
+          <PressInProgressCard today={npToday} isManager />
           <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
             <div className="flex items-center justify-between mb-3">
               <p className="text-sm font-semibold text-gray-700"><Icon name="tent" />近三個月的秀展清單</p>
