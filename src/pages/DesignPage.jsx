@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { sortPeople } from '../utils/peopleOrder'
-import { useSearchParams } from 'react-router-dom'
+import { useOpenSync } from '../utils/useOpenSync'
+import OpenMissingNotice from '../components/OpenMissingNotice'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -20,8 +21,8 @@ const emptyForm = {
 // 設計類專案管理（含季節KV）。獨立於活動/報獎頁，各自維護互不干擾
 export default function DesignPage() {
   const { isManager } = useAuth()
-  const [searchParams, setSearchParams] = useSearchParams()
   const [projects, setProjects] = useState([])
+  const [loaded, setLoaded] = useState(false)
   const [people, setPeople] = useState([])
   const [showModal, setShowModal] = useState(false)
   const [editProject, setEditProject] = useState(null)
@@ -35,8 +36,10 @@ export default function DesignPage() {
   const [addingSubtype, setAddingSubtype] = useState(false)
 
   useEffect(() => {
-    const u1 = onSnapshot(collection(db, 'projects'), snap =>
-      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'design' || p.type === 'seasonal_kv')))
+    const u1 = onSnapshot(collection(db, 'projects'), snap => {
+      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'design' || p.type === 'seasonal_kv'))
+      setLoaded(true)
+    }, () => setLoaded(true))
     const u2 = onSnapshot(collection(db, 'people'), snap =>
       setPeople(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     const loadSettings = async () => {
@@ -47,20 +50,11 @@ export default function DesignPage() {
     return () => { u1(); u2() }
   }, [])
 
-  // 從甘特圖等外部連結帶 ?open=id 進來時，直接開該筆的編輯視窗（連年度/已結束篩選都一併切過去，不然可能篩選不到那一列）
-  useEffect(() => {
-    const openId = searchParams.get('open')
-    if (!openId) return
-    const target = projects.find(p => p.id === openId)
-    if (target) {
-      queueMicrotask(() => {
-        openEdit(target)
-        setFilterYear(target.year || new Date().getFullYear())
-        setShowCompleted(true)
-        setSearchParams({}, { replace: true })
-      })
-    }
-  }, [searchParams, projects, setSearchParams])
+  // 網址 ?open=id：直接開該筆(連年度/已結束篩選都一併切過去，不然可能篩選不到那一列)、重新整理還在、關掉後網址自動清掉
+  const { missing, dismissMissing } = useOpenSync({
+    items: projects, loaded, openId: showModal && editProject ? editProject.id : '',
+    openItem: (p) => { openEdit(p); setFilterYear(p.year || new Date().getFullYear()); setShowCompleted(true) },
+  })
 
   const allDesignSubtypes = [
     ...DEFAULT_DESIGN_SUBTYPES,
@@ -177,6 +171,7 @@ export default function DesignPage() {
 
   return (
     <div className="flex flex-col h-full">
+      <OpenMissingNotice show={missing} onClose={dismissMissing} className="mx-6 mt-4 mb-0" />
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
           <h2 className="text-2xl font-bold text-gray-800">設計</h2>
@@ -230,7 +225,7 @@ export default function DesignPage() {
                   const expired = phase === 'ended'
                   const dot = phase ? PHASE_DOT[phase] : null
                   return (
-                    <tr key={p.id} onClick={() => openEdit(p)}
+                    <tr key={p.id} data-row-id={p.id} onClick={() => openEdit(p)}
                       className={`cursor-pointer hover:bg-blue-50 ${i % 2 ? 'bg-gray-50/50' : 'bg-white'}`}>
                       <td className={`px-3 py-2 border-r border-gray-100 sticky left-0 bg-inherit font-medium whitespace-nowrap ${expired ? 'text-gray-500' : 'text-gray-800'}`}>
                         {dot && (

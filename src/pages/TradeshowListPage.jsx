@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
-import { useSearchParams } from 'react-router-dom'
+import { useOpenSync } from '../utils/useOpenSync'
+import OpenMissingNotice from '../components/OpenMissingNotice'
 import { collection, onSnapshot, deleteDoc, doc } from 'firebase/firestore'
 import * as XLSX from '@e965/xlsx'
 import { db } from '../firebase'
@@ -51,8 +52,8 @@ const COLUMNS = [
 
 export default function TradeshowListPage() {
   const { isManager } = useAuth()
-  const [searchParams, setSearchParams] = useSearchParams()
   const [projects, setProjects] = useState([])
+  const [loaded, setLoaded] = useState(false)
   const [people, setPeople] = useState([])
   const [year, setYear] = useState(new Date().getFullYear())
   const [officeFilters, setOfficeFilters] = useState([])   // 空陣列 = 不篩選（全部）
@@ -64,26 +65,20 @@ export default function TradeshowListPage() {
   const [deleteConfirm, setDeleteConfirm] = useState(null)
 
   useEffect(() => {
-    const u1 = onSnapshot(collection(db, 'projects'), snap =>
-      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'tradeshow')))
+    const u1 = onSnapshot(collection(db, 'projects'), snap => {
+      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'tradeshow'))
+      setLoaded(true)
+    }, () => setLoaded(true))
     const u2 = onSnapshot(collection(db, 'people'), snap =>
       setPeople(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     return () => { u1(); u2() }
   }, [])
 
-  // 從甘特圖等外部連結帶 ?open=id 進來時，直接開該筆的編輯視窗（連年度篩選都一併切過去，不然可能篩選不到那一列）
-  useEffect(() => {
-    const openId = searchParams.get('open')
-    if (!openId) return
-    const target = projects.find(p => p.id === openId)
-    if (target) {
-      queueMicrotask(() => {
-        setEditing(target)
-        setYear(target.year)
-        setSearchParams({}, { replace: true })
-      })
-    }
-  }, [searchParams, projects, setSearchParams])
+  // 網址 ?open=id：直接開該筆(連年度篩選都一併切過去，不然可能篩選不到那一列)、重新整理還在、關掉後網址自動清掉
+  const { missing, dismissMissing } = useOpenSync({
+    items: projects, loaded, openId: editing?.id || '',
+    openItem: (p) => { setEditing(p); setYear(p.year) },
+  })
 
   const years = [...new Set(projects.map(p => p.year).filter(Boolean))].sort()
   if (!years.includes(year)) years.push(year)
@@ -130,6 +125,7 @@ export default function TradeshowListPage() {
 
   return (
     <div className="p-4 sm:p-8">
+      <OpenMissingNotice show={missing} onClose={dismissMissing} />
       <div className="flex items-center justify-between mb-1">
         <h1 className="text-2xl font-bold text-gray-800">展覽列表</h1>
         <div className="flex items-center gap-2">
@@ -233,7 +229,7 @@ export default function TradeshowListPage() {
             {filtered.map((p, i) => {
               const ended = effectiveStatus(p) === '已結束'
               return (
-              <tr key={p.id} onClick={() => setEditing(p)}
+              <tr key={p.id} data-row-id={p.id} onClick={() => setEditing(p)}
                 className={`cursor-pointer hover:bg-blue-50 ${i % 2 ? 'bg-gray-50/50' : 'bg-white'}`}>
                 <td className={`px-3 py-2 border-r border-gray-100 sticky left-0 bg-inherit font-medium whitespace-nowrap ${ended ? 'text-gray-500' : 'text-gray-800'}`}>
                   {p.name}

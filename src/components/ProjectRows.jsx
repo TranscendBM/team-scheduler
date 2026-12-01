@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { withOpen } from '../utils/openLink'
 import { tbdLabel, daysBetween } from '../utils/tradeshowCountdown'
 
 // 「近期負責的工作」清單列(iOS 清單風格)：類型色點、類型、專案名稱、日期、›。
@@ -39,7 +40,7 @@ export default function ProjectRows({ items, max = 4, emptyText = '近期沒有�
         {items.slice(0, max).map(i => (
           <li key={i.id} className="border-b border-black/5 last:border-b-0">
             {detailed ? (
-              <Link to={PROJECT_LINKS[i.type] || '/projects/event'} title={`${PROJECT_TYPE_NAME[i.type] || ''}・${i.name}`}
+              <Link to={withOpen(PROJECT_LINKS[i.type] || '/projects/event', i.id)} title={`${PROJECT_TYPE_NAME[i.type] || ''}・${i.name}`}
                 className="flex items-start gap-2.5 py-3 hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
                 <span className="w-2 h-2 rounded-full flex-shrink-0 mt-[7px]" style={{ background: PROJECT_TYPE_DOT[i.type] || GRAY }} aria-hidden="true" />
                 <span className="min-w-0 flex-1">
@@ -55,7 +56,7 @@ export default function ProjectRows({ items, max = 4, emptyText = '近期沒有�
                 <span className="text-[#c7c7cc] text-sm leading-none mt-1" aria-hidden="true">›</span>
               </Link>
             ) : (
-              <Link to={PROJECT_LINKS[i.type] || '/projects/event'} title={`${PROJECT_TYPE_NAME[i.type] || ''}・${i.name}`}
+              <Link to={withOpen(PROJECT_LINKS[i.type] || '/projects/event', i.id)} title={`${PROJECT_TYPE_NAME[i.type] || ''}・${i.name}`}
                 className="flex items-center gap-2 py-2 text-xs hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
                 <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: PROJECT_TYPE_DOT[i.type] || GRAY }} aria-hidden="true" />
                 <span className="flex-shrink-0 w-7" style={{ color: GRAY }}>{PROJECT_TYPE_NAME[i.type] || ''}</span>

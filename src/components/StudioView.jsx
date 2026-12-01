@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import MemberThumb from './MemberThumb'
 import MemberPanel from './MemberPanel'
 import { buildTeamHighlights } from '../utils/teamHighlights'
@@ -19,7 +20,19 @@ const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "
 // 每位組員一個站位：靜態縮圖(輕量)+ 名字 + 友善狀態氣泡；點選後才載入那一位的 3D 與詳細資料。
 // 只有設計師與 Planner 會出現(他部門申請人、沒有名冊資料的主管不在工作室裡)。
 export default function StudioView({ people, projects, leaves, outings, users = [], manifest, today, newProducts = [], ownerDocs = [], regionConfig = null, npPlanner = null, rotations = [], activeRequests = [], isManager = false }) {
-  const [selectedId, setSelectedId] = useState(null)
+  // 開著哪位同事記在網址 ?member=id：重新整理還在，瀏覽器「返回」就是關掉面板(從首頁點開時用 push，直接開網址時用 replace 關閉)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const pushedRef = useRef(false)
+  const selectedId = searchParams.get('member') || null
+  const setSelectedId = (id) => {
+    pushedRef.current = true
+    setSearchParams(prev => { const n = new URLSearchParams(prev); n.set('member', id); return n })
+  }
+  const closeMember = () => {
+    if (pushedRef.current) { pushedRef.current = false; navigate(-1); return }
+    setSearchParams(prev => { const n = new URLSearchParams(prev); n.delete('member'); return n }, { replace: true })
+  }
   const [expanded, setExpandedState] = useState(loadExpanded)
   const setExpanded = (v) => { setExpandedState(v); saveExpanded(v) }
   const rows = useMemo(() => buildTeamHighlights({ people, projects, today }), [people, projects, today])
@@ -178,7 +191,7 @@ export default function StudioView({ people, projects, leaves, outings, users = 
           presence={presenceOf(selected.person)}
           badges={deriveBadges({ projects, personId: selected.person.id, today })}
           extra={profileOf(selected.person)}
-          onClose={() => setSelectedId(null)}
+          onClose={closeMember}
         />
       )}
 

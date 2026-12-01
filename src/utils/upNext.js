@@ -4,6 +4,7 @@ import { daysBetween, addDays } from './tradeshowCountdown'
 import { overdueDays, OVERDUE_WATCH_STATUSES } from './requestActions'
 import { launchStatus, launchLabel, normalizeStage, stageMeta, STAGES, stageIndex } from './newProducts'
 import { dueStatus, dueLabel } from './dueStatus'
+import { withOpen } from './openLink'
 import { shortDate, sortAttention } from './attention'
 import { NEXT_STATUS_LABEL, statusMeta } from './requestConstants'
 
@@ -93,7 +94,7 @@ export function buildUpNext({ today, assignedRequests = [], reviewingRequests = 
       sub: [stageMeta(p.stage).label, p.launchDate ? `${shortDate(p.launchDate, today)} 上線` : '日期未定'].join('・'),
       next: STAGES[stageIndex(p.stage) + 1] ? `下一階段：${STAGES[stageIndex(p.stage) + 1].label}` : '',
       when: launchLabel(st) || stageMeta(p.stage).label,
-      tone: st?.tone === 'overdue' ? 'overdue' : st?.today ? 'today' : st?.tone === 'soon' ? 'soon' : 'now', link: '/new-products',
+      tone: st?.tone === 'overdue' ? 'overdue' : st?.today ? 'today' : st?.tone === 'soon' ? 'soon' : 'now', link: withOpen('/new-products', p.id),
     })
   }
 

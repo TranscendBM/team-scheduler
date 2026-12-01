@@ -95,7 +95,7 @@ describe('接下來 — 我負責的新品', () => {
   it('設計中、設計確認階段的新品會出現，顯示階段名稱', () => {
     const r = buildUpNext({ today, newProducts: [mk({ stage: 'design' }), mk({ id: 'p2', model: 'ESD999', stage: 'design_confirm' })] })
     expect(r.map(x => x.title).sort()).toEqual(['ESD999', 'MTE999'])
-    expect(r.find(x => x.title === 'MTE999')).toMatchObject({ tag: '新品', when: '設計中', tone: 'now', link: '/new-products' })
+    expect(r.find(x => x.title === 'MTE999')).toMatchObject({ tag: '新品', when: '設計中', tone: 'now', link: '/new-products?open=p1' })
   })
   it('還在收通知、準備文案的先不佔位置，除非預計上線日逾期或 7 天內', () => {
     expect(buildUpNext({ today, newProducts: [mk({ stage: 'rd' }), mk({ id: 'p2', stage: 'copy', launchDate: '2027-02-01' })] })).toEqual([])

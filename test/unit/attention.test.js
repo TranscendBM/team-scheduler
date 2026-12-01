@@ -39,6 +39,7 @@ describe('主管版待處理', () => {
     ] })
     expect(rows.map(r => [r.title, r.tone, r.when])).toEqual([['LATE', 'overdue', '逾期 1 天'], ['ETD510T', 'soon', '3 天後上線']])
     expect(rows[1].sub).toBe('設計中・12/4 上線')
+    expect(rows[1].link).toBe('/new-products?open=1')
   })
   it('秀展只列 7 天內開展的；進行中、已過、日期待定、太遠的不列', () => {
     const rows = buildManagerAttention({ today, shows: [

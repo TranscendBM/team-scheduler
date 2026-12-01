@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { withOpen } from '../utils/openLink'
 import Icon from './Icon'
 import { STAGES, lineMeta, categoryMeta, stageMeta, launchStatus, launchLabel, countByStage, countLaunchAttention } from '../utils/newProducts'
 
@@ -37,7 +38,7 @@ export default function NewProductPipeline({ products, today, liveCount = 0, lim
           {products.slice(0, limit).map(p => {
             const ls = launchStatus(p, today)
             return (
-              <Link key={p.id} to="/new-products"
+              <Link key={p.id} to={withOpen('/new-products', p.id)}
                 className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg transition-colors ${ls?.tone === 'overdue' ? 'bg-red-50 hover:bg-red-100' : 'bg-gray-50 hover:bg-gray-100'}`}>
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-gray-800 truncate">{p.model}</p>

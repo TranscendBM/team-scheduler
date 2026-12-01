@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
-import { useSearchParams } from 'react-router-dom'
+import { useOpenSync } from '../utils/useOpenSync'
+import OpenMissingNotice from '../components/OpenMissingNotice'
 import { getDoc, collection, query, where, onSnapshot, doc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -28,8 +29,8 @@ const SORTS = [
 export default function RequestsTablePage() {
   const { role, email, regions, canReview } = useAuth()
   const { newIds, markSeen } = useNotifications()
-  const [searchParams, setSearchParams] = useSearchParams()
   const [rows, setRows] = useState([])
+  const [rowsLoaded, setRowsLoaded] = useState(false) // 第一次資料回來了才能判斷「網址指到的那筆找不到」
   const [busy, setBusy] = useState(null)
   const [detail, setDetail] = useState(null)
   const [fDesigners, setFDesigners] = useState([])   // 空陣列 = 不篩選
@@ -57,7 +58,7 @@ export default function RequestsTablePage() {
       if (!regions || regions.length === 0) return
       q = query(collection(db, 'requests'), where('region', 'in', regions.slice(0, 30)))
     } else { return }
-    const unsub = onSnapshot(q, snap => setRows(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+    const unsub = onSnapshot(q, snap => { setRows(snap.docs.map(d => ({ id: d.id, ...d.data() }))); setRowsLoaded(true) }, () => setRowsLoaded(true))
     return () => { unsub(); setRows([]) }
   }, [role, email, regions, canReview])
 
@@ -111,18 +112,8 @@ export default function RequestsTablePage() {
     markSeen(r.id)
   }, [markSeen])
 
-  // 從甘特圖等外部連結帶 ?open=id 進來時，直接開該筆的詳情視窗
-  useEffect(() => {
-    const openId = searchParams.get('open')
-    if (!openId) return
-    const target = rows.find(r => r.id === openId)
-    if (target) {
-      queueMicrotask(() => {
-        openDetail(target)
-        setSearchParams({}, { replace: true })
-      })
-    }
-  }, [searchParams, rows, setSearchParams, openDetail])
+  // 網址 ?open=id：直接開該筆詳情、重新整理還在、關掉後網址自動清掉(找不到或沒權限會提示)
+  const { missing, dismissMissing } = useOpenSync({ items: rows, loaded: rowsLoaded, openId: detail?.id || '', openItem: openDetail })
 
   // 篩選
   const allDesignerOpts = [...new Map(rows.flatMap(r =>
@@ -178,7 +169,7 @@ export default function RequestsTablePage() {
     const isNew = newIds.has(r.id)
     const lateDays = overdueDays(r, today)
     return (
-      <tr key={r.id} onClick={() => openDetail(r)}
+      <tr key={r.id} data-row-id={r.id} onClick={() => openDetail(r)}
         className={`border-t border-gray-100 cursor-pointer ${faded ? 'text-gray-500 hover:bg-gray-50/50' : 'hover:bg-gray-50'} ${isNew ? 'bg-blue-50/40' : ''} ${lateDays > 0 ? 'bg-red-50/60' : ''}`}>
         <td className="px-3 py-2.5 overflow-hidden">
           <div className={`text-sm truncate ${faded ? '' : 'text-gray-800 font-medium'}`}>
@@ -267,6 +258,7 @@ export default function RequestsTablePage() {
 
   return (
     <div className="p-4 sm:p-8">
+      <OpenMissingNotice show={missing} onClose={dismissMissing} />
       <div className="flex items-start justify-between gap-4 mb-1">
         <h1 className="text-2xl font-bold text-gray-800">需求總表</h1>
         {role === 'designer' && (

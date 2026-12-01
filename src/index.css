@@ -25,3 +25,17 @@ body {
   background: #d1d5db;
   border-radius: 3px;
 }
+
+/* 從首頁連結進來後，標示被開啟/剛看過的那一列(utils/useOpenSync.js)。減少動態效果時只留靜態外框 */
+.row-flash {
+  outline: 2px solid #3b82f6;
+  outline-offset: -2px;
+  animation: row-flash-fade 3.6s ease-out forwards;
+}
+@keyframes row-flash-fade {
+  0%, 60% { outline-color: #3b82f6; background-color: rgba(59, 130, 246, 0.10); }
+  100% { outline-color: transparent; background-color: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .row-flash { animation: none; background-color: rgba(59, 130, 246, 0.10); }
+}

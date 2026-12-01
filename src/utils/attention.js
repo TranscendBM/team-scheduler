@@ -3,6 +3,7 @@
 // 資料列格式：{ key, tag, title, sub?, next?, when, tone: 'overdue'|'today'|'soon'|'now'|'normal', link, sort }
 import { daysBetween } from './tradeshowCountdown'
 import { dueStatus, dueLabel } from './dueStatus'
+import { withOpen } from './openLink'
 import { overdueDays, OVERDUE_WATCH_STATUSES } from './requestActions'
 import { statusMeta } from './requestConstants'
 import { launchStatus, launchLabel, isLive, stageMeta } from './newProducts'
@@ -74,7 +75,7 @@ export function buildManagerAttention({ today, pendingCount = 0, activeRequests 
       key: `np-${p.id}`, tag: '新品', title: p.model || '(未填型號)',
       sub: [stageMeta(p.stage).label, `${shortDate(p.launchDate, today)} 上線`].join('・'),
       when: launchLabel(st), tone: st.tone === 'overdue' ? 'overdue' : st.today ? 'today' : 'soon',
-      link: '/new-products', sort: p.launchDate,
+      link: withOpen('/new-products', p.id), sort: p.launchDate,
     })
   }
 

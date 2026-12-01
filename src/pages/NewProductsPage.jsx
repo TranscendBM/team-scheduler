@@ -3,6 +3,8 @@ import Icon from '../components/Icon'
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
+import { useOpenSync } from '../utils/useOpenSync'
+import OpenMissingNotice from '../components/OpenMissingNotice'
 import CountBadge from '../components/CountBadge'
 import {
   PRODUCT_LINES, STAGES, LIVE_STAGE, lineMeta, categoryMeta, categoryUrl,
@@ -37,6 +39,7 @@ export default function NewProductsPage() {
   const canEdit = isManager || isPlanner
   const [today] = useState(localTodayStr)
   const [products, setProducts] = useState([])
+  const [loaded, setLoaded] = useState(false)
   const [ownerDocs, setOwnerDocs] = useState([]) // 產品線負責人：新品的負責設計師從這裡自動對應
   const [lineFilter, setLineFilter] = useState('all')
   const [catFilter, setCatFilter] = useState('all')
@@ -50,8 +53,10 @@ export default function NewProductsPage() {
   const [actionError, setActionError] = useState('')
 
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'newProducts'), snap =>
-      setProducts(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
+    const unsub = onSnapshot(collection(db, 'newProducts'), snap => {
+      setProducts(snap.docs.map(d => ({ id: d.id, ...d.data() })))
+      setLoaded(true)
+    }, () => setLoaded(true))
     const unsubOwners = onSnapshot(collection(db, 'productLineOwners'), snap =>
       setOwnerDocs(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     return () => { unsub(); unsubOwners() }
@@ -74,6 +79,18 @@ export default function NewProductsPage() {
     setSaveError('')
     setShowModal(true)
   }
+
+  // 網址 ?open=id：定位並標示該筆(已上線的會展開、篩選一併重設)；有編輯權限的人同時打開編輯視窗，沒有權限的人只定位、不開視窗
+  const { missing, dismissMissing } = useOpenSync({
+    items: products, loaded, openId: showModal && editProduct ? editProduct.id : '',
+    openItem: (p) => {
+      setLineFilter('all'); setCatFilter('all')
+      if (isLive(p)) setLiveOpen(true)
+      if (!canEdit) return false
+      openEdit(p)
+      return true
+    },
+  })
 
   async function handleSave() {
     const err = validateProduct(form)
@@ -146,7 +163,7 @@ export default function NewProductsPage() {
     const cur = stageIndex(p.stage)
     const ownerInfo = ownersForProduct(p, ownerDocs)
     return (
-      <div className={`bg-white rounded-xl border shadow-sm px-5 py-4 ${status?.tone === 'overdue' ? 'border-red-200 bg-red-50/40' : 'border-gray-200'}`}>
+      <div data-row-id={p.id} className={`bg-white rounded-xl border shadow-sm px-5 py-4 ${status?.tone === 'overdue' ? 'border-red-200 bg-red-50/40' : 'border-gray-200'}`}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="font-semibold text-gray-800 break-words">{p.model}</p>
@@ -220,6 +237,7 @@ export default function NewProductsPage() {
 
   return (
     <div className="flex flex-col h-full">
+      <OpenMissingNotice show={missing} onClose={dismissMissing} className="mx-6 mt-4 mb-0" />
       <div className="flex items-center justify-between px-6 py-4 border-b bg-white">
         <div>
           <h2 className="text-2xl font-bold text-gray-800">新品上官網</h2>
@@ -288,7 +306,7 @@ export default function NewProductsPage() {
               {liveOpen && (
                 <div className="space-y-2">
                   {liveList.map(p => (
-                    <div key={p.id} className="bg-white rounded-xl border border-gray-200 px-4 py-3 flex items-center justify-between gap-3 opacity-80">
+                    <div key={p.id} data-row-id={p.id} className="bg-white rounded-xl border border-gray-200 px-4 py-3 flex items-center justify-between gap-3 opacity-80">
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-gray-700 break-words">{p.model}</p>
                         <p className="text-xs text-gray-500">

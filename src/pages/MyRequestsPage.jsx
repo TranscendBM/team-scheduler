@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import Icon from '../components/Icon'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
+import { useOpenSync } from '../utils/useOpenSync'
+import OpenMissingNotice from '../components/OpenMissingNotice'
 import { collection, query, where, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -30,8 +32,8 @@ export default function MyRequestsPage() {
   const { email } = useAuth()
   const navigate = useNavigate()
   const { markSeen } = useNotifications()
-  const [searchParams, setSearchParams] = useSearchParams()
   const [requests, setRequests] = useState([])
+  const [loaded, setLoaded] = useState(false)
   const [filter, setFilter] = useState('all')
   const [dueDateSort, setDueDateSort] = useState(null) // null | 'asc' | 'desc'
   const [detail, setDetail] = useState(null)
@@ -44,7 +46,8 @@ export default function MyRequestsPage() {
       const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
       rows.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
       setRequests(rows)
-    })
+      setLoaded(true)
+    }, () => setLoaded(true))
     return unsub
   }, [email])
 
@@ -54,18 +57,8 @@ export default function MyRequestsPage() {
     markSeen(r.id)
   }, [markSeen])
 
-  // 從站內通知橫幅等外部連結帶 ?open=id 進來時，直接開該筆的詳情視窗
-  useEffect(() => {
-    const openId = searchParams.get('open')
-    if (!openId) return
-    const target = requests.find(r => r.id === openId)
-    if (target) {
-      queueMicrotask(() => {
-        openDetail(target)
-        setSearchParams({}, { replace: true })
-      })
-    }
-  }, [searchParams, requests, setSearchParams, openDetail])
+  // 網址 ?open=id(站內通知橫幅、首頁連結)：直接開該筆詳情、重新整理還在、關掉後網址自動清掉
+  const { missing, dismissMissing } = useOpenSync({ items: requests, loaded, openId: detail?.id || '', openItem: openDetail })
 
   const filtered = requests.filter(r => {
     if (filter === 'all') return true
@@ -87,7 +80,7 @@ export default function MyRequestsPage() {
   function RequestRow(r) {
     const meta = statusMeta(r.status)
     return (
-      <button key={r.id} onClick={() => openDetail(r)}
+      <button key={r.id} data-row-id={r.id} onClick={() => openDetail(r)}
         className="w-full flex items-center gap-3 px-5 py-4 text-left bg-white rounded-xl border border-gray-200 shadow-sm hover:bg-gray-50 transition-colors">
         <span className={`w-2 h-2 rounded-full ${meta.dot}`} />
         <div className="flex-1 min-w-0">
@@ -107,6 +100,7 @@ export default function MyRequestsPage() {
 
   return (
     <div className="p-4 sm:p-8">
+      <OpenMissingNotice show={missing} onClose={dismissMissing} />
       <h1 className="text-2xl font-bold text-gray-800 mb-1">我的需求</h1>
       <p className="text-sm text-gray-500 mb-5">追蹤你送出的設計需求進度,點擊查看完整內容;待審核時可編輯</p>
 

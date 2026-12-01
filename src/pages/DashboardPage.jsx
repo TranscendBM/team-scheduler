@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { withOpen } from '../utils/openLink'
 import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { Link } from 'react-router-dom'
@@ -45,7 +46,7 @@ function projectBlock(icon, label, list, linkTo, emptyText) {
       ) : (
         <div className="space-y-2 max-h-80 overflow-y-auto">
           {list.map(p => (
-            <Link key={p.id} to={linkTo}
+            <Link key={p.id} to={withOpen(linkTo, p.id)}
               className="flex items-center justify-between px-3 py-2 rounded-lg hover:bg-gray-50 transition-colors">
               <p className="text-sm font-medium text-gray-800 truncate flex-1 min-w-0">{p.name}</p>
               {/* 活動／報獎／設計只需要看到最後截止日，起始日不重要，故只顯示 endDate(沒有才退回 startDate) */}
@@ -288,13 +289,13 @@ export default function DashboardPage() {
           ) : (
             <div className="space-y-2">
               {ongoingShows.map(p => (
-                <div key={p.id} className="flex items-center justify-between px-3 py-2 rounded-lg bg-blue-50/60">
+                <Link key={p.id} to={withOpen('/tradeshow-list', p.id)} className="flex items-center justify-between px-3 py-2 rounded-lg bg-blue-50/60 hover:bg-blue-100/70 transition-colors">
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-gray-800 truncate">{p.name}</p>
                     <p className="text-xs text-gray-500">{p.office || ''} {p.location || ''}</p>
                   </div>
                   <span className="text-xs text-blue-600 whitespace-nowrap ml-2">{p.startDate}~{p.endDate}</span>
-                </div>
+                </Link>
               ))}
             </div>
           )}
@@ -310,13 +311,13 @@ export default function DashboardPage() {
           ) : (
             <div className="space-y-2">
               {upcomingShows.map(p => (
-                <div key={p.id} className="flex items-center justify-between px-3 py-2 rounded-lg bg-gray-50">
+                <Link key={p.id} to={withOpen('/tradeshow-list', p.id)} className="flex items-center justify-between px-3 py-2 rounded-lg bg-gray-50 hover:bg-gray-100 transition-colors">
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-gray-800 truncate">{p.name}</p>
                     <p className="text-xs text-gray-500">{p.office || ''} {p.location || ''}</p>
                   </div>
                   <span className="text-xs text-gray-500 whitespace-nowrap ml-2">{tbdLabel(p) || p.startDate}</span>
-                </div>
+                </Link>
               ))}
             </div>
           )}
@@ -331,7 +332,7 @@ export default function DashboardPage() {
         ) : (
           <div className="space-y-2">
             {myProjects.map(p => (
-              <Link key={p.id} to={PROJECT_LINK[p.type] || '/projects/event'}
+              <Link key={p.id} to={withOpen(PROJECT_LINK[p.type] || '/projects/event', p.id)}
                 className="flex items-center justify-between px-3 py-2 rounded-lg hover:bg-gray-50 transition-colors">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: TYPE_COLORS[p.type] }} />
@@ -366,7 +367,7 @@ export default function DashboardPage() {
                 {companyUpcomingShows.map(p => {
                   const cd = showCountdown(p, today)
                   return (
-                    <div key={p.id} className="flex items-center justify-between px-3 py-2 rounded-lg bg-gray-50">
+                    <Link key={p.id} to={withOpen('/tradeshow-list', p.id)} className="flex items-center justify-between px-3 py-2 rounded-lg bg-gray-50 hover:bg-gray-100 transition-colors">
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-gray-800 truncate">{p.name}</p>
                         <p className="text-xs text-gray-500">{p.office || ''} {p.location || ''}</p>
@@ -386,7 +387,7 @@ export default function DashboardPage() {
                         )}
                         <span className="text-xs text-gray-500 whitespace-nowrap">{p.startDate}{p.endDate ? `~${p.endDate}` : ''}</span>
                       </div>
-                    </div>
+                    </Link>
                   )
                 })}
               </div>

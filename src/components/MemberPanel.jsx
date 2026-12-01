@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { withOpen } from '../utils/openLink'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import CompanionModel from './CompanionModel'
@@ -156,7 +157,7 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
               <ul className="mt-2 border-t border-black/5">
                 {starred.map(r => (
                   <li key={r.id} className="border-b border-black/5 last:border-b-0">
-                    <Link to="/requests" className="flex items-start gap-2.5 py-3 hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
+                    <Link to={withOpen('/requests', r.id)} className="flex items-start gap-2.5 py-3 hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
                       <span className="text-[#FFB800] text-sm leading-5 flex-shrink-0" aria-label="已標星號">★</span>
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm text-[#1d1d1f] break-words">{r.name}</span>
@@ -183,7 +184,7 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
                   const design = sm.key === 'design' || sm.key === 'design_confirm'
                   return (
                     <li key={p.id} className="border-b border-black/5 last:border-b-0">
-                      <a href="#/new-products" className="flex items-center gap-3 py-2.5 hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
+                      <a href={`#${withOpen('/new-products', p.id)}`} className="flex items-center gap-3 py-2.5 hover:bg-white/60 -mx-2 px-2 rounded-lg transition-colors">
                         <span className="min-w-0 flex-1">
                           <span className="block text-sm text-[#1d1d1f] break-words">{p.model}</span>
                           <span className="block text-xs" style={{ color: GRAY }}>{categoryMeta(p.line, p.category)?.label || p.category}</span>

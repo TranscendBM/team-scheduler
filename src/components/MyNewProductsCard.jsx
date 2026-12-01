@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { withOpen } from '../utils/openLink'
 import { categoryMeta, launchStatus, stageMeta, STAGES, stageIndex } from '../utils/newProducts'
 
 const GRAY = '#86868b'
@@ -30,7 +31,7 @@ export default function MyNewProductsCard({ items, today, title = '我負責的�
           const cat = categoryMeta(p.line, p.category)
           return (
             <li key={p.id} className="border-b border-black/5 last:border-b-0">
-              <Link to="/new-products" className="flex items-center gap-3 py-2.5 hover:bg-black/[0.03] -mx-2 px-2 rounded-lg transition-colors">
+              <Link to={withOpen('/new-products', p.id)} className="flex items-center gap-3 py-2.5 hover:bg-black/[0.03] -mx-2 px-2 rounded-lg transition-colors">
                 <div className="min-w-0 flex-1">
                   <p className="text-sm text-[#1d1d1f] truncate">{p.model}</p>
                   <p className="text-xs truncate" style={{ color: GRAY }}>{cat?.label || p.category}</p>
