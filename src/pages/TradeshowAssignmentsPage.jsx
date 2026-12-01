@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import DuplicateShowsPanel from '../components/DuplicateShowsPanel'
 import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { sortPeople } from '../utils/peopleOrder'
@@ -130,6 +131,7 @@ export default function TradeshowAssignmentsPage() {
         </select>
       </div>
       <p className="text-sm text-gray-500 mb-3">一次檢視每場秀展的指派，點擊姓名直接切換，不用逐場開編輯視窗</p>
+      <DuplicateShowsPanel projects={projects} people={people} today={today} />
 
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 mb-5">
         <div className="flex items-start justify-between gap-3 mb-2">

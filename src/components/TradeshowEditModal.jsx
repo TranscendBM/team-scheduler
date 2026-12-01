@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import DuplicateHint from './DuplicateHint'
+import { findPossibleDuplicates } from '../utils/duplicateShows'
 import Icon from './Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { collection, addDoc, updateDoc, doc, onSnapshot } from 'firebase/firestore'
@@ -52,10 +54,11 @@ const hasBudgetData = (p) => !!p && (NUMBER_FIELDS.some(k => p[k] !== undefined 
 // 秀展新增/編輯彈窗（獨立於一般專案，供秀展相關頁面共用）。
 // props: project（編輯目標，null=新增）、people、onClose、onSaved（儲存後回呼，傳回最新 doc id）、
 //   readOnly（非 manager 檢視:所有欄位唯讀、不顯示儲存鈕 —— Firestore 規則本來就只允許 manager 寫 projects，這裡只是配合的唯讀 UI)
-export default function TradeshowEditModal({ project, people, onClose, onSaved, readOnly = false }) {
+export default function TradeshowEditModal({ project, people, onClose, onSaved, readOnly = false, existing = [], today }) {
   const [form, setForm] = useState(formFromProject(project))
   const [showBudget, setShowBudget] = useState(hasBudgetData(project))
   const [saving, setSaving] = useState(false)
+  const [dupConfirmed, setDupConfirmed] = useState('') // 已經確認過「不是重複」的那一組比對結果
   const [fx, setFx] = useState(null) // settings/exchangeRates：{ base, rates: {EUR:.., ...}, date }
 
   useEffect(() => {
@@ -99,6 +102,13 @@ export default function TradeshowEditModal({ project, people, onClose, onSaved, 
   const planners = sortPeople(people.filter(p => p.role === 'planner'))
   const canSave = !!form.name && !!form.startDate && !!form.endDate
 
+  // 新增時依名稱、年份、日期比對既有展覽(忽略多餘空白、換行與不可見字元)：可能重複就提示，
+  // 高/中信心的第一次按儲存會先停下來確認，再按一次才新增
+  const dupMatches = !project && !readOnly
+    ? findPossibleDuplicates({ name: form.name, year: form.year, startDate: form.startDate, endDate: form.endDate, office: form.office }, existing)
+    : []
+  const dupKey = dupMatches.filter(m => m.level !== 'low').map(m => m.project.id).join('|')
+
   function toggleAssignment(personId, role) {
     const existing = form.assignments.findIndex(a => a.personId === personId)
     if (existing >= 0) {
@@ -110,6 +120,7 @@ export default function TradeshowEditModal({ project, people, onClose, onSaved, 
 
   async function handleSave() {
     if (readOnly || !canSave) return
+    if (dupKey && dupConfirmed !== dupKey) { setDupConfirmed(dupKey); return }
     setSaving(true)
     const data = {
       name: form.name, type: 'tradeshow', subtype: '', status: form.status,
@@ -156,6 +167,7 @@ export default function TradeshowEditModal({ project, people, onClose, onSaved, 
             <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
               placeholder="例：Computex 2026"
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            <DuplicateHint matches={dupMatches} confirmed={!!dupKey && dupConfirmed === dupKey} today={today} />
           </div>
 
           <div className="grid grid-cols-2 gap-3">

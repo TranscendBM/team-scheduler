@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import DuplicateHint from '../components/DuplicateHint'
+import { findPossibleDuplicates } from '../utils/duplicateShows'
 import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { sortPeople } from '../utils/peopleOrder'
@@ -30,6 +32,7 @@ export default function DesignPage() {
   const [filterYear, setFilterYear] = useState(new Date().getFullYear())
   const [showCompleted, setShowCompleted] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [dupConfirmed, setDupConfirmed] = useState('') // 已經確認過「不是重複」的那一組比對結果
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [customDesignSubtypes, setCustomDesignSubtypes] = useState([])
   const [newSubtypeInput, setNewSubtypeInput] = useState('')
@@ -100,11 +103,18 @@ export default function DesignPage() {
     setShowModal(true)
   }
 
+  // 新增時依名稱、年份、日期比對既有設計專案(忽略多餘空白、換行與不可見字元)：可能重複就提示，高/中信心的再按一次儲存才新增
+  const dupMatches = showModal && !editProject && isManager
+    ? findPossibleDuplicates({ name: form.name, year: form.year, startDate: form.startDate, endDate: form.endDate }, projects)
+    : []
+  const dupKey = dupMatches.filter(m => m.level !== 'low').map(m => m.project.id).join('|')
+
   async function handleSave() {
     if (!isManager || !form.name) return
     const isKV = form.designSubtype === '季節KV'
     if (isKV && (!form.startDate || !form.kvEventDate)) return
     if (!isKV && (!form.startDate || !form.endDate)) return
+    if (dupKey && dupConfirmed !== dupKey) { setDupConfirmed(dupKey); return }
     setSaving(true)
 
     let data = {
@@ -313,6 +323,7 @@ export default function DesignPage() {
                 <input value={form.name} disabled={!isManager} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
                   placeholder={isKV ? '例：農曆新年 2026' : '例：2026 型錄'}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50 disabled:text-gray-500" />
+                <DuplicateHint matches={dupMatches} confirmed={!!dupKey && dupConfirmed === dupKey} today={taipeiToday()} />
               </div>
 
               {isKV ? (

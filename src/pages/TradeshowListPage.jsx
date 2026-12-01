@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import DuplicateShowsPanel from '../components/DuplicateShowsPanel'
 import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { useOpenSync } from '../utils/useOpenSync'
@@ -52,6 +53,7 @@ const COLUMNS = [
 
 export default function TradeshowListPage() {
   const { isManager } = useAuth()
+  const [today] = useState(taipeiToday) // 今天(台北)，疑似重複清單與新增提示的日期顯示用
   const [projects, setProjects] = useState([])
   const [loaded, setLoaded] = useState(false)
   const [people, setPeople] = useState([])
@@ -126,6 +128,7 @@ export default function TradeshowListPage() {
   return (
     <div className="p-4 sm:p-8">
       <OpenMissingNotice show={missing} onClose={dismissMissing} />
+      {isManager && <DuplicateShowsPanel projects={projects} people={people} today={today} />}
       <div className="flex items-center justify-between mb-1">
         <h1 className="text-2xl font-bold text-gray-800">展覽列表</h1>
         <div className="flex items-center gap-2">
@@ -284,7 +287,7 @@ export default function TradeshowListPage() {
         <TradeshowEditModal project={editing} people={people} onClose={() => setEditing(null)} onSaved={() => setEditing(null)} readOnly={!isManager} />
       )}
       {creating && isManager && (
-        <TradeshowEditModal project={null} people={people} onClose={() => setCreating(false)} onSaved={() => setCreating(false)} />
+        <TradeshowEditModal project={null} people={people} existing={projects} today={today} onClose={() => setCreating(false)} onSaved={() => setCreating(false)} />
       )}
     </div>
   )
