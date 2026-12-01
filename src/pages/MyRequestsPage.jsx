@@ -6,6 +6,7 @@ import OpenMissingNotice from '../components/OpenMissingNotice'
 import { collection, query, where, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
+import { usePermissions } from '../contexts/PermissionsContext'
 import { useNotifications } from '../contexts/NotificationsContext'
 import { statusMeta } from '../utils/requestConstants'
 import { groupRequestsForList, sortByDueDate } from '../utils/requestActions'
@@ -29,7 +30,9 @@ const SORT_OPTIONS = [
 ]
 
 export default function MyRequestsPage() {
-  const { email } = useAuth()
+  const { email, role } = useAuth()
+  const { canAccess } = usePermissions()
+  const canSubmit = canAccess('request/new', role) // 提交需求的入口收在這一頁，沒有提交權限的人就不顯示
   const navigate = useNavigate()
   const { markSeen } = useNotifications()
   const [requests, setRequests] = useState([])
@@ -101,8 +104,18 @@ export default function MyRequestsPage() {
   return (
     <div className="p-4 sm:p-8">
       <OpenMissingNotice show={missing} onClose={dismissMissing} />
-      <h1 className="text-2xl font-bold text-gray-800 mb-1">我的需求</h1>
-      <p className="text-sm text-gray-500 mb-5">追蹤你送出的設計需求進度,點擊查看完整內容;待審核時可編輯</p>
+      <div className="flex items-start justify-between gap-3 mb-5">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-bold text-gray-800 mb-1">我的需求</h1>
+          <p className="text-sm text-gray-500">追蹤你送出的設計需求進度,點擊查看完整內容;待審核時可編輯</p>
+        </div>
+        {canSubmit && (
+          <button type="button" onClick={() => navigate('/request/new')}
+            className="flex-shrink-0 bg-blue-600 text-white text-sm font-medium px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap">
+            ＋ 提交需求
+          </button>
+        )}
+      </div>
 
       <div className="flex gap-2 mb-3 flex-wrap">
         {FILTERS.map(f => (
@@ -149,6 +162,14 @@ export default function MyRequestsPage() {
         {filtered.length === 0 && (
           <div className="text-center text-gray-500 text-sm py-12 bg-white rounded-xl border border-gray-100">
             {requests.length === 0 ? '你還沒有送出任何需求' : '此篩選沒有符合的需求'}
+            {requests.length === 0 && canSubmit && (
+              <div className="mt-3">
+                <button type="button" onClick={() => navigate('/request/new')}
+                  className="bg-blue-600 text-white text-sm font-medium px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors">
+                  ＋ 提交第一件需求
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

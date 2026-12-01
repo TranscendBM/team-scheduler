@@ -63,7 +63,7 @@ export default function PermissionsPage() {
           <tbody className="divide-y divide-gray-100">
             {ADJUSTABLE_PAGES.map(p => (
               <tr key={p.key} className="hover:bg-gray-50">
-                <td className="px-4 py-3 text-gray-700">{(() => { const NavIcon = NAV_ICONS[p.key]; return NavIcon ? <NavIcon size={16} strokeWidth={1.75} className="inline-block align-[-0.2em] mr-1.5" /> : null })()}{p.label}</td>
+                <td className="px-4 py-3 text-gray-700">{(() => { const NavIcon = NAV_ICONS[p.key]; return NavIcon ? <NavIcon size={16} strokeWidth={1.75} className="inline-block align-[-0.2em] mr-1.5" /> : null })()}{p.label}{p.foldInto && <span className="ml-2 text-xs text-gray-400">入口在「我的需求」頁面</span>}</td>
                 {ROLE_COLS.map(c => (
                   <td key={c.key} className="px-4 py-3 text-center">
                     {c.fixed ? (

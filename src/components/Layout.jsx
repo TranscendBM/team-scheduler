@@ -4,7 +4,7 @@ import { NAV_ICONS } from './navIcons'
 import { useAuth } from '../contexts/AuthContext'
 import { usePermissions } from '../contexts/PermissionsContext'
 import { useNotifications } from '../contexts/NotificationsContext'
-import { PAGES, GROUPS } from '../utils/pages'
+import { PAGES, GROUPS, isNavVisible } from '../utils/pages'
 import transcendLogo from '../assets/transcend-logo.svg'
 import AssignmentAlertBanner from './AssignmentAlertBanner'
 import { CelebrationProvider, CelebrationToggle } from './Celebration'
@@ -20,7 +20,10 @@ export default function Layout() {
   const { user, role, logout, canReview } = useAuth()
   const { canAccess } = usePermissions()
   const { newCount, pendingCount } = useNotifications()
-  const wide = useLocation().pathname.startsWith('/gantt')
+  const { pathname } = useLocation()
+  const wide = pathname.startsWith('/gantt')
+  // 提交/編輯需求的入口收在「我的需求」，在那兩頁時選單仍停在「我的需求」
+  const inRequestForm = /^\/request\/(new|edit\/)/.test(pathname)
 
   // 每個頁面的提示數量:總表=未讀新任務、審核=待審核件數
   const badgeFor = (key) => {
@@ -31,7 +34,7 @@ export default function Layout() {
 
   // review 是動態例外：manager 固定看得到，非 manager 只有目前被指派為臨時審核代理人才看得到
   // (canAccess('review', role) 對 designer/planner 恆為 false，因為 pages.js 寫死 fixed:'manager')
-  const visibleNav = PAGES.filter(p => !p.hideInNav && (canAccess(p.key, role) || (p.key === 'review' && canReview)))
+  const visibleNav = PAGES.filter(p => isNavVisible(p, k => canAccess(k, role)) && (canAccess(p.key, role) || (p.key === 'review' && canReview)))
   const navGroups = GROUPS
     .map(g => ({ ...g, items: visibleNav.filter(p => p.group === g.key) }))
     .filter(g => g.items.length > 0)
@@ -61,7 +64,7 @@ export default function Layout() {
                     end={end}
                     className={({ isActive }) =>
                       `flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
-                        isActive
+                        isActive || (key === 'my-requests' && inRequestForm)
                           ? 'bg-blue-50 text-blue-700 font-medium'
                           : 'text-gray-600 hover:bg-gray-100'
                       }`

@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom'
 import { collection, onSnapshot, query, where, doc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
+import { usePermissions } from '../contexts/PermissionsContext'
 import { statusMeta, ACTIVE_STATUSES } from '../utils/requestConstants'
 import { urgentInfo } from '../utils/requestUrgency'
 import { TYPE_COLORS, TYPE_LABELS } from '../utils/milestoneUtils'
@@ -61,6 +62,7 @@ function projectBlock(icon, label, list, linkTo, emptyText) {
 
 export default function DashboardPage() {
   const { user, email, role } = useAuth()
+  const { canAccess } = usePermissions()
   // 部門工作室(整合在儀表板)：全部組員的卡片與詳細面板。他部門申請人看不到團隊資料，不訂閱
   const studio = useStudioData({ enabled: role !== 'requester', isManager: role === 'manager', detail: true })
   const [people, setPeople] = useState([])
@@ -432,7 +434,10 @@ export default function DashboardPage() {
         <div className="bg-white rounded-xl border border-gray-200 p-5 mb-6">
           <div className="flex items-center justify-between mb-3">
             <p className="text-sm font-semibold text-gray-700"><Icon name="file-pen" />我近期提交的發稿需求</p>
-            <Link to="/my-requests" className="text-xs text-blue-500 hover:underline">查看全部 →</Link>
+            <div className="flex items-center gap-3">
+              {canAccess('request/new', role) && <Link to="/request/new" className="text-xs font-medium text-blue-600 hover:underline">＋ 提交需求</Link>}
+              <Link to="/my-requests" className="text-xs text-blue-500 hover:underline">查看全部 →</Link>
+            </div>
           </div>
           {myRequests.length === 0 ? (
             <p className="text-sm text-gray-500 py-4 text-center">你還沒有送出任何需求</p>

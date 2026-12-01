@@ -29,7 +29,9 @@ export const PAGES = [
   { key: 'tradeshow-list',        path: '/tradeshow-list',        label: '展覽列表',       group: 'tradeshow', defaults: { designer: true,  planner: true } },
   { key: 'tradeshow-assignments', path: '/tradeshow-assignments', label: '負責人與設計師管理', group: 'tradeshow', fixed: 'manager' },
 
-  { key: 'request/new', path: '/request/new', label: '提交需求', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
+  // foldInto：入口收進另一個頁面(「我的需求」最上面有「＋ 提交需求」按鈕)，所以只要這個人看得到「我的需求」，側邊選單就不再列這一項；
+  // 頁面、網址與權限開關都照舊。只有「有提交權限、卻沒有我的需求權限」的人，選單才會繼續顯示它，避免突然進不去。
+  { key: 'request/new', path: '/request/new', label: '提交需求', group: 'requests', foldInto: 'my-requests', defaults: { designer: false, planner: true, requester: true } },
   { key: 'my-requests', path: '/my-requests', label: '我的需求', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
   { key: 'requests',    path: '/requests',    label: '需求總表', group: 'requests', defaults: { designer: true, planner: true } },
   { key: 'review',      path: '/review',      label: '需求審核', group: 'requests', fixed: 'manager' },
@@ -54,6 +56,13 @@ export const PAGES = [
 ]
 
 export const PAGE_BY_KEY = Object.fromEntries(PAGES.map(p => [p.key, p]))
+
+// 這個頁面要不要出現在側邊選單(權限另外判斷)：hideInNav 的永遠不列；foldInto 的在「收進去的那一頁」看得到時不列。
+// can(pageKey) 回傳目前這個人能不能進該頁。
+export function isNavVisible(page, can) {
+  if (page.hideInNav) return false
+  return !(page.foldInto && can(page.foldInto))
+}
 
 // manager 永遠 true；fixed 頁面其他角色永遠 false（不受 perms 覆蓋）；
 // 其餘依 perms 覆蓋，沒設定就用 defaults
