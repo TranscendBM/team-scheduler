@@ -35,7 +35,6 @@ export const PAGES = [
   { key: 'my-requests', path: '/my-requests', label: '我的需求', group: 'requests', defaults: { designer: false, planner: true, requester: true } },
   { key: 'requests',    path: '/requests',    label: '需求總表', group: 'requests', defaults: { designer: true, planner: true } },
   { key: 'review',      path: '/review',      label: '需求審核', group: 'requests', fixed: 'manager' },
-  { key: 'dashboard',   path: '/dashboard',   label: '設計師儀表板', group: 'requests', fixed: 'manager' },
   { key: 'requests-stats', path: '/requests-stats', label: '發稿統計', group: 'requests', fixed: 'manager' },
   // 新品上官網進度追蹤：planner 負責更新進度，所以 planner 預設可見(寫入權限見 firestore.rules newProducts)
   { key: 'new-products', path: '/new-products', label: '新品上官網', group: 'website', defaults: { designer: true, planner: true } },

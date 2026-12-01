@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import DuplicateShowsPanel from '../components/DuplicateShowsPanel'
 import { taipeiToday } from '../utils/taipeiDate'
+import { defaultListYear } from '../utils/tradeshowStats'
 import Icon from '../components/Icon'
 import { useOpenSync } from '../utils/useOpenSync'
 import OpenMissingNotice from '../components/OpenMissingNotice'
@@ -57,7 +58,7 @@ export default function TradeshowListPage() {
   const [projects, setProjects] = useState([])
   const [loaded, setLoaded] = useState(false)
   const [people, setPeople] = useState([])
-  const [year, setYear] = useState(new Date().getFullYear())
+  const [year, setYear] = useState(() => defaultListYear(today)) // 12 月起預設看明年度(目前是 2027)
   const [officeFilters, setOfficeFilters] = useState([])   // 空陣列 = 不篩選（全部）
   const [statusFilters, setStatusFilters] = useState([])
   const [plannerFilters, setPlannerFilters] = useState([])   // 存 personId

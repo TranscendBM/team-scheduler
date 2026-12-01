@@ -20,7 +20,6 @@ import SharedRequestPage from './pages/SharedRequestPage'
 import MyRequestsPage from './pages/MyRequestsPage'
 import RequestsTablePage from './pages/RequestsTablePage'
 import ReviewPage from './pages/ReviewPage'
-import RequestsDashboardPage from './pages/RequestsDashboardPage'
 import RequestsStatsPage from './pages/RequestsStatsPage'
 import PermissionsPage from './pages/PermissionsPage'
 import TradeshowAnalysisPage from './pages/TradeshowAnalysisPage'
@@ -117,7 +116,8 @@ export default function App() {
         <Route path="my-requests" element={<PermRoute pageKey="my-requests"><MyRequestsPage /></PermRoute>} />
         <Route path="requests" element={<PermRoute pageKey="requests"><RequestsTablePage /></PermRoute>} />
         <Route path="review" element={<ReviewRoute><ReviewPage /></ReviewRoute>} />
-        <Route path="dashboard" element={<PermRoute pageKey="dashboard"><RequestsDashboardPage /></PermRoute>} />
+        {/* 「設計師儀表板」已由「我的儀表板」裡的部門工作室取代，舊書籤導回去 */}
+        <Route path="dashboard" element={<Navigate to="/dashboard-me" replace />} />
         <Route path="requests-stats" element={<PermRoute pageKey="requests-stats"><RequestsStatsPage /></PermRoute>} />
         {/* 使用者管理已併入「人員管理」，舊書籤導過去 */}
         <Route path="users" element={<Navigate to="/people" replace />} />

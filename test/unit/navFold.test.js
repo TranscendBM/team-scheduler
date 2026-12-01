@@ -61,3 +61,12 @@ describe('isNavVisible', () => {
     expect(isNavVisible(p, () => false)).toBe(true)
   })
 })
+
+describe('設計師儀表板已移除(由「我的儀表板」的部門工作室取代)', () => {
+  it('頁面登錄表裡沒有 dashboard，也不會出現在權限矩陣', () => {
+    expect(PAGES.map(p => p.key)).not.toContain('dashboard')
+    expect(PAGE_BY_KEY['dashboard']).toBeUndefined()
+    expect(canAccess({}, 'dashboard', 'manager')).toBe(false)
+    expect(ADJUSTABLE_PAGES.map(p => p.key)).not.toContain('dashboard')
+  })
+})

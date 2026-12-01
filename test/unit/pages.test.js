@@ -8,9 +8,9 @@ describe('canAccess', () => {
     }
   })
 
-  it('fixed 頁面（review/dashboard/tradeshow-assignments/gantt）designer/planner 永遠看不到，即使 perms 硬要覆蓋成 true', () => {
+  it('fixed 頁面（review/requests-stats/tradeshow-assignments/gantt）designer/planner 永遠看不到，即使 perms 硬要覆蓋成 true', () => {
     const fixedKeys = PAGES.filter((p) => p.fixed).map((p) => p.key)
-    expect(fixedKeys).toEqual(expect.arrayContaining(['review', 'dashboard', 'tradeshow-assignments', 'gantt']))
+    expect(fixedKeys).toEqual(expect.arrayContaining(['review', 'requests-stats', 'tradeshow-assignments', 'gantt']))
     for (const key of fixedKeys) {
       const perms = { [key]: { designer: true, planner: true } }
       expect(canAccess(perms, key, 'designer')).toBe(false)
@@ -18,10 +18,10 @@ describe('canAccess', () => {
     }
   })
 
-  it('review/dashboard/tradeshow-assignments/gantt 不應出現在可調整矩陣中', () => {
+  it('review/requests-stats/tradeshow-assignments/gantt 不應出現在可調整矩陣中', () => {
     const adjustableKeys = ADJUSTABLE_PAGES.map((p) => p.key)
     expect(adjustableKeys).not.toContain('review')
-    expect(adjustableKeys).not.toContain('dashboard')
+    expect(adjustableKeys).not.toContain('requests-stats')
     expect(adjustableKeys).not.toContain('tradeshow-assignments')
     expect(adjustableKeys).not.toContain('gantt')
   })

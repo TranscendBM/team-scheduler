@@ -12,6 +12,13 @@ export function isTradeshowEnded(p, today) {
   return !!p?.endDate && p.endDate < today
 }
 
+// 展覽列表預設要看哪一年：12 月起進入明年度規劃，就預設看明年；其餘月份看今年。
+// (不看資料筆數，所以一打開就是對的年份，不會因為資料還沒載入而跳來跳去)
+export function defaultListYear(today) {
+  const [y, m] = String(today).split('-').map(Number)
+  return m >= 12 ? y + 1 : y
+}
+
 // 秀展預算分析預設要看哪一年：
 // 今年的秀展都已經結束(協助完)就自動看明年；今年沒有任何秀展則維持今年(不會跳到空白年度)
 export function defaultAnalysisYear(shows, today) {

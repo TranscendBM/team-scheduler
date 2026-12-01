@@ -1,5 +1,5 @@
 import {
-  Home, BarChart3, TrendingUp, ClipboardList, Users, FilePlus2, FileText, FolderOpen, Scale, LineChart, Calendar,
+  Home, BarChart3, TrendingUp, ClipboardList, Users, FilePlus2, FileText, FolderOpen, Scale, Calendar,
   Umbrella, Car, Award, Palette, PackagePlus, UserCheck, CalendarClock, Sigma, PartyPopper,
 } from 'lucide-react'
 
@@ -15,7 +15,6 @@ export const NAV_ICONS = {
   'my-requests': FileText,
   requests: FolderOpen,
   review: Scale,
-  dashboard: LineChart,
   'requests-stats': Sigma,
   calendar: Calendar,
   leave: Umbrella,
