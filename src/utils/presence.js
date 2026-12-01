@@ -4,10 +4,7 @@
 // 呈現原則：中性、友善，像旅行或休息的小標籤。**不顯示假別原因**(病假、事假都一律是「休息中」)，
 // 只有「出差」會說「出差中」，因為那是工作行程、不涉及隱私。在崗(沒有任何特殊狀態)就不顯示標籤，避免干擾。
 // 優先順序：休假/出差 > 外出 > 展覽中。
-function md(dateStr) {
-  const m = String(dateStr || '').match(/^\d{4}-(\d{2})-(\d{2})$/)
-  return m ? `${Number(m[1])}/${Number(m[2])}` : ''
-}
+import { shortDate } from './dateRange'
 
 // → null(在崗)，或 { kind: 'rest' | 'travel' | 'out' | 'expo', label, detail? }
 export function derivePresence({ personId, leaves = [], outings = [], projects = [], today }) {
@@ -17,7 +14,7 @@ export function derivePresence({ personId, leaves = [], outings = [], projects =
     .filter(l => l.personId === personId && l.startDate && l.endDate && l.startDate <= today && l.endDate >= today)
     .sort((a, b) => b.endDate.localeCompare(a.endDate))[0]
   if (current) {
-    const until = md(current.endDate)
+    const until = shortDate(current.endDate, today)
     return current.type === '出差'
       ? { kind: 'travel', label: until ? `出差中・至 ${until}` : '出差中' }
       : { kind: 'rest', label: until ? `休息中・至 ${until}` : '休息中' }

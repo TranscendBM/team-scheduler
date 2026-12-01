@@ -5,7 +5,8 @@ import { overdueDays, OVERDUE_WATCH_STATUSES } from './requestActions'
 import { launchStatus, launchLabel, normalizeStage, stageMeta, STAGES, stageIndex } from './newProducts'
 import { dueStatus, dueLabel } from './dueStatus'
 import { withOpen } from './openLink'
-import { shortDate, sortAttention } from './attention'
+import { sortAttention } from './attention'
+import { shortDate, formatDateRange } from './dateRange'
 import { NEXT_STATUS_LABEL, statusMeta } from './requestConstants'
 
 
@@ -49,7 +50,7 @@ export function buildUpNext({ today, assignedRequests = [], reviewingRequests = 
   }
 
   for (const p of ongoingShows) {
-    rows.push({ key: `show-${p.id}`, tag: '秀展', title: p.name, sort: '0000', sub: `${shortDate(p.startDate, today)}–${shortDate(p.endDate, today)}`, when: '進行中', tone: 'now', link: `${LINK.tradeshow}?open=${encodeURIComponent(p.id)}` })
+    rows.push({ key: `show-${p.id}`, tag: '秀展', title: p.name, sort: '0000', sub: formatDateRange(p.startDate, p.endDate, today), when: '進行中', tone: 'now', link: `${LINK.tradeshow}?open=${encodeURIComponent(p.id)}` })
   }
   for (const p of upcomingShows) {
     if (!p.startDate || p.startDate > horizon) continue
@@ -67,7 +68,7 @@ export function buildUpNext({ today, assignedRequests = [], reviewingRequests = 
     const ongoing = !p.dateTbd && p.startDate && p.startDate <= today && (!p.endDate || p.endDate >= today)
     rows.push({
       key: `proj-${p.id}`, tag: TYPE_NAME[p.type] || '專案', title: p.name,
-      sort: ongoing ? '0000' : start, sub: `${shortDate(p.startDate || p.endDate, today)}${p.endDate && p.endDate !== p.startDate ? `–${shortDate(p.endDate, today)}` : ''}`,
+      sort: ongoing ? '0000' : start, sub: formatDateRange(p.startDate || p.endDate, p.endDate, today),
       when: ongoing ? '進行中' : daysBetween(today, start) === 0 ? '今天開始' : dayLabel(start, today),
       tone: ongoing ? 'now' : daysBetween(today, start) === 0 ? 'today' : daysBetween(today, start) <= 7 ? 'soon' : 'normal', link: `${LINK[p.type] || LINK.event}?open=${encodeURIComponent(p.id)}`,
     })

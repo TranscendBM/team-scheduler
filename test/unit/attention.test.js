@@ -9,7 +9,7 @@ const nameOf = (e) => ({ 'd@x.com': 'Des' }[e] || e)
 describe('shortDate：跨年補年份', () => {
   it('同年只顯示月/日，不同年補年份', () => {
     expect(shortDate('2026-12-04', today)).toBe('12/4')
-    expect(shortDate('2027-01-05', today)).toBe('2027/1/5')
+    expect(shortDate('2027-01-05', today)).toBe('2027/01/05')
     expect(shortDate('', today)).toBe('')
   })
 })

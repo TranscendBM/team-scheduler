@@ -7,12 +7,9 @@ import { isLive, sortByLaunch, categoryMeta, launchStatus, launchLabel } from '.
 import { TRACKS, ownersOf, shiftMonth, monthLabel, currentMonthKey } from './designRotation'
 import { ACTIVE_STATUSES } from './requestConstants'
 import { overdueDays } from './requestActions'
+import { shortDate, formatDateRange } from './dateRange'
 
-const md = (d) => {
-  const m = String(d || '').match(/^\d{4}-(\d{2})-(\d{2})$/)
-  return m ? `${Number(m[1])}/${Number(m[2])}` : ''
-}
-const rangeText = (a, b) => (b && b !== a ? `${md(a)}–${md(b)}` : md(a))
+const rangeText = formatDateRange // (開始, 結束, today)：跨年補年份，見 dateRange.js
 
 // 未來 horizonDays 天內(含目前正在進行)的休假、出差、外出。
 // → [{ key, kind: 'rest' | 'travel' | 'out', label, range, current }]，依開始日期排，最多 limit 筆
@@ -23,11 +20,11 @@ export function upcomingSchedule({ personId, leaves = [], outings = [], today, h
   for (const l of leaves) {
     if (l.personId !== personId || !l.startDate || !l.endDate || l.endDate < today || l.startDate > horizon) continue
     const travel = l.type === '出差'
-    rows.push({ key: `l-${l.id || l.startDate}`, kind: travel ? 'travel' : 'rest', label: travel ? '出差' : '休息', range: rangeText(l.startDate, l.endDate), current: l.startDate <= today, sort: l.startDate })
+    rows.push({ key: `l-${l.id || l.startDate}`, kind: travel ? 'travel' : 'rest', label: travel ? '出差' : '休息', range: rangeText(l.startDate, l.endDate, today), current: l.startDate <= today, sort: l.startDate })
   }
   for (const o of outings) {
     if (o.personId !== personId || !o.date || o.date < today || o.date > horizon) continue
-    rows.push({ key: `o-${o.id || o.date}`, kind: 'out', label: '外出', range: md(o.date), current: o.date === today, sort: o.date })
+    rows.push({ key: `o-${o.id || o.date}`, kind: 'out', label: '外出', range: shortDate(o.date, today), current: o.date === today, sort: o.date })
   }
   return rows.sort((a, b) => a.sort.localeCompare(b.sort)).slice(0, limit)
     .map(({ sort, ...rest }) => rest) // eslint-disable-line no-unused-vars
@@ -159,7 +156,7 @@ export function cardSummary({ person, items = [], profile = {} } = {}) {
   const upcoming = items.find(i => !i.ongoing && i.startDate && !i.dateTbd) || items.find(i => !i.ongoing)
   let work = { kind: 'none', name: '', when: '', more: 0 }
   if (ongoing.length > 0) work = { kind: 'ongoing', name: ongoing[0].name, when: '', more: ongoing.length - 1 }
-  else if (upcoming) work = { kind: 'next', name: upcoming.name, when: upcoming.dateTbd ? '日期待定' : rangeText(upcoming.startDate, upcoming.endDate), more: 0 }
+  else if (upcoming) work = { kind: 'next', name: upcoming.name, when: upcoming.dateTbd ? '日期待定' : rangeText(upcoming.startDate, upcoming.endDate, profile.today), more: 0 }
 
   const designer = person?.role === 'designer'
   const scope = designer ? '' : (profile.regions || []).join('・')

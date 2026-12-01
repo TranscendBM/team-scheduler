@@ -11,7 +11,8 @@ const TONE = {
 
 // 儀表板最上面的「我的夥伴」：角色 + 對話泡泡。
 // 角色優先順序：3D 模型(人員管理填的連結 modelUrl → 專案內 manifest 的 .glb) → 圖片 public/avatars/<key>.png → Google 頭像 → 姓名縮寫。
-// 點角色會彈跳並換下一則訊息(3D 模型拖曳旋轉不會換訊息)。
+// 拖曳角色只會旋轉 3D 模型、點角色只會彈跳一下，都不會換訊息；要換提醒訊息請按對話泡泡裡獨立的「下一則」按鈕，
+// 這樣拖曳旋轉時不會誤切訊息。
 export default function CompanionCard({ name, avatarKey, avatarKeys, modelUrl, photoURL, messages }) {
   const [idx, setIdx] = useState(0)
   const [bouncing, setBouncing] = useState(false)
@@ -35,10 +36,9 @@ export default function CompanionCard({ name, avatarKey, avatarKeys, modelUrl, p
   const src3d = modelUrl || (glbKey ? glbUrl(glbKey, manifest) : '')
   const show3d = !!src3d && failedSrc !== src3d
 
-  const next = useCallback(() => {
-    setBouncing(true)
-    setIdx(i => (i + 1) % list.length)
-  }, [list.length])
+  // 換下一則：只有「下一則」按鈕會呼叫；角色本身(點或拖曳)不會換訊息
+  const next = useCallback(() => setIdx(i => (i + 1) % list.length), [list.length])
+  const bounce = useCallback(() => setBouncing(true), [])
   // 彈跳動畫播完就移除 class(不能用 key 重新掛載，否則 3D 模型會重新載入)
   useEffect(() => {
     if (!bouncing) return
@@ -64,7 +64,7 @@ export default function CompanionCard({ name, avatarKey, avatarKeys, modelUrl, p
       <span className="companion-float block w-full h-full">
         {show3d ? (
           <CompanionModel src={src3d} poster={png} tone={msg.tone}
-            onTap={next} onError={failGlb} label={`${name || '我'}的夥伴`} />
+            onError={failGlb} label={`${name || '我'}的夥伴`} />
         ) : fallback}
       </span>
     </span>
@@ -74,9 +74,9 @@ export default function CompanionCard({ name, avatarKey, avatarKeys, modelUrl, p
     <div className="flex items-end gap-4 mb-6">
       {show3d ? (
         // 3D：容器本身不是按鈕(內部要拖曳旋轉)，點擊由 CompanionModel 判斷
-        <div className="flex-shrink-0 w-32 h-40" role="img" aria-label={`${name || '我'}的 3D 夥伴，可拖曳旋轉，點一下換訊息`}>{body}</div>
+        <div className="flex-shrink-0 w-32 h-40" role="img" aria-label={`${name || '我'}的 3D 夥伴，可拖曳旋轉`}>{body}</div>
       ) : (
-        <button type="button" onClick={next} aria-label="跟夥伴互動，換一則訊息"
+        <button type="button" onClick={bounce} aria-label="跟夥伴打招呼"
           className="flex-shrink-0 w-24 h-24 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-full">
           {body}
         </button>
@@ -86,7 +86,13 @@ export default function CompanionCard({ name, avatarKey, avatarKeys, modelUrl, p
         <span className="absolute -left-1.5 bottom-6 w-3 h-3 rotate-45 border-l border-b bg-inherit border-inherit" aria-hidden="true" />
         <p>{msg.text}</p>
         {list.length > 1 && (
-          <p className="text-note text-gray-400 mt-1">點我看下一則（{(idx % list.length) + 1}/{list.length}）</p>
+          <div className="mt-2 flex items-center gap-2">
+            <button type="button" onClick={next}
+              className="min-h-[36px] text-xs font-medium text-[#007AFF] rounded-full px-3.5 bg-[#007AFF]/10 hover:bg-[#007AFF]/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]">
+              下一則 ›
+            </button>
+            <span className="text-note text-gray-400 tabular-nums" aria-live="polite">{(idx % list.length) + 1}/{list.length}</span>
+          </div>
         )}
       </div>
 

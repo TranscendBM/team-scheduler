@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { withOpen } from '../utils/openLink'
 import { tbdLabel, daysBetween } from '../utils/tradeshowCountdown'
+import { formatDateRange } from '../utils/dateRange'
 
 // 「近期負責的工作」清單列(iOS 清單風格)：類型色點、類型、專案名稱、日期、›。
 // 部門工作室(儀表板)的成員面板用。
@@ -12,12 +13,9 @@ const ROLE_NAME = { designer: '設計師', planner: 'Planner' }
 const BLUE = '#007AFF'
 const GRAY = '#86868b'
 
-export function projectDateText(i) {
+export function projectDateText(i, today) {
   if (i.dateTbd) return tbdLabel({ dateTbd: true, startDate: i.startDate })
-  if (!i.startDate) return ''
-  const s = i.startDate.slice(5).replace('-', '/')
-  const e = (i.endDate || '').slice(5).replace('-', '/')
-  return e && e !== s ? `${s}–${e}` : s
+  return formatDateRange(i.startDate, i.endDate, today) // 跨年的專案會補上年份
 }
 
 // 詳細版右側的小字：進行中 / 日期待定 / 還有 N 天
@@ -50,7 +48,7 @@ export default function ProjectRows({ items, max = 4, emptyText = '近期沒有�
                   </span>
                 </span>
                 <span className="text-right whitespace-nowrap flex-shrink-0">
-                  <span className="block text-xs tabular-nums text-[#1d1d1f]">{projectDateText(i)}</span>
+                  <span className="block text-xs tabular-nums text-[#1d1d1f]">{projectDateText(i, today)}</span>
                   <span className="block text-note mt-0.5" style={{ color: i.ongoing ? BLUE : GRAY }}>{countdownText(i, today)}</span>
                 </span>
                 <span className="text-[#c7c7cc] text-sm leading-none mt-1" aria-hidden="true">›</span>
@@ -61,7 +59,7 @@ export default function ProjectRows({ items, max = 4, emptyText = '近期沒有�
                 <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: PROJECT_TYPE_DOT[i.type] || GRAY }} aria-hidden="true" />
                 <span className="flex-shrink-0 w-7" style={{ color: GRAY }}>{PROJECT_TYPE_NAME[i.type] || ''}</span>
                 <span className={`truncate flex-1 min-w-0 ${i.ongoing ? 'font-semibold text-[#1d1d1f]' : 'text-[#1d1d1f]'}`}>{i.name}</span>
-                <span className="whitespace-nowrap tabular-nums text-xs" style={{ color: i.ongoing ? BLUE : GRAY }}>{projectDateText(i)}</span>
+                <span className="whitespace-nowrap tabular-nums text-xs" style={{ color: i.ongoing ? BLUE : GRAY }}>{projectDateText(i, today)}</span>
                 <span className="text-[#c7c7cc] text-sm leading-none" aria-hidden="true">›</span>
               </Link>
             )}

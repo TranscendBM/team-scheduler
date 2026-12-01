@@ -2,19 +2,15 @@
 // 個人版(設計師、Planner)的資料列由 upNext.js 產生；這裡是主管版(全公司)，以及兩邊共用的分組與統計。
 // 資料列格式：{ key, tag, title, sub?, next?, when, tone: 'overdue'|'today'|'soon'|'now'|'normal', link, sort }
 import { daysBetween } from './tradeshowCountdown'
+import { shortDate } from './dateRange'
 import { dueStatus, dueLabel } from './dueStatus'
 import { withOpen } from './openLink'
 import { overdueDays, OVERDUE_WATCH_STATUSES } from './requestActions'
 import { statusMeta } from './requestConstants'
 import { launchStatus, launchLabel, isLive, stageMeta } from './newProducts'
 
-// 月/日；跟今天不同年份就補年份，例如 2027/1/5
-export function shortDate(date, today) {
-  if (!date || date.length < 10) return ''
-  const y = date.slice(0, 4)
-  const md = `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`
-  return today && y !== String(today).slice(0, 4) ? `${y}/${md}` : md
-}
+// 單日的顯示(今年月/日、其他年份補年份)見 dateRange.js；這裡 re-export 給既有的 import
+export { shortDate }
 
 // 分組顯示用：順序固定，空的組不顯示。now 與 normal 併成「進行中與近期」
 export const ATTENTION_GROUPS = [
