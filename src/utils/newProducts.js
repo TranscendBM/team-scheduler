@@ -1,3 +1,5 @@
+import { taipeiToday } from './taipeiDate'
+
 // 新品上官網追蹤 —— 純函式與常數，方便測試。
 // 只追蹤「還沒上官網」的新品：上線後標記「已上線」就退出主清單(保留紀錄，不刪除)，
 // 官網完整產品清單刻意不放進系統。
@@ -61,10 +63,10 @@ export const stageIndex = (key) => Math.max(0, STAGES.findIndex(s => s.key === n
 export const stageMeta = (key) => STAGES[stageIndex(key)]
 export const isLive = (p) => normalizeStage(p?.stage) === LIVE_STAGE
 
-// 本地時區(台北)的今天 yyyy-mm-dd。不用 toISOString().slice：那是 UTC，台北早上 8 點前會差一天。
+// 今天 yyyy-mm-dd，固定用 Asia/Taipei(不看使用者電腦時區；也不用 toISOString，那是 UTC，台北早上 8 點前會差一天)。
+// 保留原名稱讓既有呼叫端不用改；實際算法在 utils/taipeiDate.js。
 export function localTodayStr() {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return taipeiToday()
 }
 
 // 兩個 yyyy-mm-dd 相差天數(b - a)。用 UTC 計算避免夏令時間/時區造成差一天。
@@ -75,14 +77,34 @@ function dayDiff(a, b) {
 }
 
 // 預計上線日倒數：已上線或沒填日期 → null(不提醒)。
-// overdue: 已超過預計日仍沒上線；soon: 7 天內要上線；其餘 ok。
+// overdue: 預計上線日的「隔天」起還沒上線才算逾期(逾期 1 天)；
+// soon: 今天(days=0，today=true)到 7 天內要上線，這是「即將上線」，不是逾期；其餘 ok。
 export const LAUNCH_SOON_DAYS = 7
 export function launchStatus(p, todayStr) {
   if (!p || isLive(p) || !p.launchDate) return null
   const days = dayDiff(todayStr, p.launchDate)
   if (days < 0) return { tone: 'overdue', days: -days }
-  if (days <= LAUNCH_SOON_DAYS) return { tone: 'soon', days }
+  if (days <= LAUNCH_SOON_DAYS) return { tone: 'soon', days, today: days === 0 }
   return { tone: 'ok', days }
+}
+
+// 顯示文字：逾期 N 天 / 今天上線 / N 天後上線；ok 或 null 回空字串
+export function launchLabel(st) {
+  if (!st) return ''
+  if (st.tone === 'overdue') return `逾期 ${st.days} 天`
+  if (st.tone === 'soon') return st.days === 0 ? '今天上線' : `${st.days} 天後上線`
+  return ''
+}
+
+// 分開統計：{ overdue, soon }(soon 含今天上線)。給主管提醒用，不要把兩者加在一起
+export function countLaunchAttention(products, todayStr) {
+  let overdue = 0, soon = 0
+  for (const p of products) {
+    const t = launchStatus(p, todayStr)?.tone
+    if (t === 'overdue') overdue++
+    else if (t === 'soon') soon++
+  }
+  return { overdue, soon }
 }
 
 // 主清單排序：預計上線日近到遠，沒填日期的排最後；同日期再依型號。

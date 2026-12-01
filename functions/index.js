@@ -1507,7 +1507,7 @@ export function findSheetOrphans(docs, sheetNames) {
 export const syncTradeshowsFromSheet = onSchedule(
   { schedule: '*/30 * * * *', timeZone: 'Asia/Taipei', region: 'asia-east1' },
   async () => {
-    const currentYear = new Date().getFullYear()
+    const currentYear = Number(taipeiTodayStr().slice(0, 4)) // 年度以台北時間為準(跨年夜 UTC 與台北差一天)
     const years = [currentYear - 1, currentYear, currentYear + 1]
     let created = 0, updated = 0, skippedRows = 0
 

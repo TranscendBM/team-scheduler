@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { useSearchParams } from 'react-router-dom'
 import { collection, onSnapshot, deleteDoc, doc } from 'firebase/firestore'
@@ -15,7 +16,7 @@ const fmtMoney = (n) => (n || n === 0) ? Math.round(n).toLocaleString() : ''
 
 // 結束日期一過，狀態自動視為「已結束」（畫面顯示用，不覆蓋原本手動填的狀態文字）
 function effectiveStatus(p) {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = taipeiToday()
   if (p.endDate && p.endDate < today) return '已結束'
   return p.status || ''
 }

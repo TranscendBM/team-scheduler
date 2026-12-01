@@ -72,10 +72,12 @@ export function buildCompanionMessages({
     const working = assignedRequests.filter(r => OVERDUE_WATCH_STATUSES.includes(r.status))
     const waiting = assignedRequests.filter(r => r.status === 'reviewing')
     const overdue = working.filter(r => overdueDays(r, today) > 0)
-    const soon = working.filter(r => r.dueDate && r.dueDate >= today && daysBetween(today, r.dueDate) <= 3)
+    const dueToday = working.filter(r => r.dueDate === today)
+    const soon = working.filter(r => r.dueDate && r.dueDate > today && daysBetween(today, r.dueDate) <= 3)
     if (overdue.length) out.push({ tone: 'warn', text: `有 ${overdue.length} 件需求已經超過交期，先處理它們吧。` })
+    if (dueToday.length) out.push({ tone: 'warn', text: `有 ${dueToday.length} 件需求今天到期。` })
     if (soon.length) out.push({ tone: 'warn', text: `有 ${soon.length} 件需求 3 天內到期。` })
-    if (working.length && !overdue.length && !soon.length) {
+    if (working.length && !overdue.length && !dueToday.length && !soon.length) {
       out.push({ tone: 'info', text: `手上有 ${working.length} 件需求進行中，目前沒有快到期的。` })
     }
     if (waiting.length) out.push({ tone: 'info', text: `有 ${waiting.length} 件已送出設計稿，等 planner 確認。` })
@@ -101,7 +103,9 @@ export function buildCompanionMessages({
 
   // 主管：全公司重點
   if (role === 'manager') {
-    if (manager.newProductAttention) out.push({ tone: 'warn', text: `有 ${manager.newProductAttention} 項新品上官網逾期或即將上線。` })
+    const np = manager.newProductAttention || {}
+    if (np.overdue) out.push({ tone: 'warn', text: `有 ${np.overdue} 項新品上官網已逾期。` })
+    if (np.soon) out.push({ tone: 'info', text: `有 ${np.soon} 項新品上官網即將上線(7 天內)。` })
     if (manager.showsSoon) out.push({ tone: 'info', text: `未來三個月共有 ${manager.showsSoon} 場秀展。` })
     if (manager.onLeaveSoon) out.push({ tone: 'info', text: `未來一個月有 ${manager.onLeaveSoon} 筆休假預排。` })
   }

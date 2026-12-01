@@ -4,6 +4,7 @@ const GRAY = '#86868b'
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Helvetica Neue", "Microsoft JhengHei", sans-serif'
 const TONE = {
   overdue: { color: '#D70015', bg: 'rgba(255,59,48,0.10)' },
+  today: { color: '#B25000', bg: 'rgba(255,149,0,0.20)' },
   now: { color: '#007AFF', bg: 'rgba(0,122,255,0.10)' },
   soon: { color: '#C77700', bg: 'rgba(255,149,0,0.12)' },
   normal: { color: GRAY, bg: 'rgba(0,0,0,0.05)' },

@@ -2,12 +2,14 @@
 // 純函式。逾期的定義跟總表、逾期提醒信一致(overdueDays：只看已發稿與設計中，交期隔天才算逾期)。
 import { daysBetween, addDays } from './tradeshowCountdown'
 import { overdueDays, OVERDUE_WATCH_STATUSES } from './requestActions'
-import { launchStatus, normalizeStage, stageMeta } from './newProducts'
+import { launchStatus, launchLabel, normalizeStage, stageMeta } from './newProducts'
+import { dueStatus, dueLabel } from './dueStatus'
 
 const BIG_TYPES = ['event', 'award', 'design', 'seasonal_kv']
 const TYPE_NAME = { tradeshow: '秀展', event: '活動', award: '報獎', design: '設計', seasonal_kv: '設計' }
 const LINK = { request: '/requests', tradeshow: '/tradeshow-list', event: '/projects/event', award: '/projects/award', design: '/projects/design', seasonal_kv: '/projects/design' }
 
+// 開始日的說法(秀展、專案)：今天 / 明天 / 月/日。到期日的說法另用 dueLabel(今天到期、逾期 N 天)
 function dayLabel(date, today) {
   const d = daysBetween(today, date)
   if (d === 0) return '今天'
@@ -15,18 +17,19 @@ function dayLabel(date, today) {
   return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`
 }
 
-// → [{ key, tag, title, when, tone: 'overdue' | 'now' | 'soon' | 'normal', link }]
+// → [{ key, tag, title, when, tone: 'overdue' | 'today' | 'now' | 'soon' | 'normal', link }]；逾期、今天到期、即將到期各自分開
 export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], upcomingShows = [], myProjects = [], newProducts = [], rotation = [], horizonDays = 30, limit = 6 }) {
   const horizon = addDays(today, horizonDays)
   const rows = []
 
   for (const r of assignedRequests) {
     if (!OVERDUE_WATCH_STATUSES.includes(r.status) || !r.dueDate) continue // 設計確認中是在等對方，不算我的待辦
-    const late = overdueDays(r, today)
+    const st = dueStatus(r.dueDate, today, { soonDays: 3 })
+    const late = overdueDays(r, today) // 逾期定義與總表、提醒信同一套
     rows.push({
       key: `req-${r.id}`, tag: '發稿', title: r.projectName || r.title || '(未命名)' /* 星號(重要)只有主管看得到，這裡不顯示 */, sort: r.dueDate,
-      when: late > 0 ? `逾期 ${late} 天` : dayLabel(r.dueDate, today),
-      tone: late > 0 ? 'overdue' : daysBetween(today, r.dueDate) <= 3 ? 'soon' : 'normal', link: LINK.request,
+      when: late > 0 ? `逾期 ${late} 天` : st.state === 'ok' ? dayLabel(r.dueDate, today) : dueLabel(st),
+      tone: late > 0 ? 'overdue' : st.state === 'today' ? 'today' : st.state === 'soon' ? 'soon' : 'normal', link: LINK.request,
     })
   }
 
@@ -71,12 +74,12 @@ export function buildUpNext({ today, assignedRequests = [], ongoingShows = [], u
     if (!inDesign && !urgent) continue
     rows.push({
       key: `np-${p.id}`, tag: '新品', title: p.model || '(未填型號)', sort: p.launchDate || '9999-12-31',
-      when: st?.tone === 'overdue' ? `逾期 ${st.days} 天` : st?.tone === 'soon' ? (st.days === 0 ? '今天上線' : `${st.days} 天後上線`) : stageMeta(p.stage).label,
-      tone: st?.tone === 'overdue' ? 'overdue' : st?.tone === 'soon' ? 'soon' : 'now', link: '/new-products',
+      when: launchLabel(st) || stageMeta(p.stage).label,
+      tone: st?.tone === 'overdue' ? 'overdue' : st?.today ? 'today' : st?.tone === 'soon' ? 'soon' : 'now', link: '/new-products',
     })
   }
 
-  const ORDER = { overdue: 0, now: 1, soon: 2, normal: 3 }
+  const ORDER = { overdue: 0, today: 1, now: 2, soon: 3, normal: 4 }
   return rows
     .sort((a, b) => (ORDER[a.tone] - ORDER[b.tone]) || a.sort.localeCompare(b.sort) || a.title.localeCompare(b.title))
     .slice(0, limit)

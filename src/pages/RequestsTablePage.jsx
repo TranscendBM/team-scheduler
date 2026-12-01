@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { useSearchParams } from 'react-router-dom'
@@ -41,11 +42,8 @@ export default function RequestsTablePage() {
   const [doneOpen, setDoneOpen] = useState(false)   // 已結案區塊預設收起
   const [selfModal, setSelfModal] = useState(null)   // null=關閉；{request:null}=新增；{request}=編輯自己自建的工作
   const [myDesignerName, setMyDesignerName] = useState('')   // 自建工作要存的設計師顯示名稱(users.displayName，跟審核指派時存的一致)
-  // 本地時區的今天(yyyy-mm-dd)，用來判斷逾期；不能用 toISOString(UTC，接近午夜會差一天)
-  const [today] = useState(() => {
-    const n = new Date()
-    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`
-  })
+  // 今天(yyyy-mm-dd，固定台北時區)，用來判斷逾期
+  const [today] = useState(taipeiToday)
 
   useEffect(() => {
     let q

@@ -51,12 +51,12 @@ describe('launchStatus', () => {
     expect(launchStatus({ stage: 'prep', launchDate: '2026-10-25' }, today)).toEqual({ tone: 'overdue', days: 2 })
   })
   it('當天與 7 天內 → soon；超過 7 天 → ok', () => {
-    expect(launchStatus({ stage: 'prep', launchDate: '2026-10-27' }, today)).toEqual({ tone: 'soon', days: 0 })
-    expect(launchStatus({ stage: 'prep', launchDate: '2026-11-03' }, today)).toEqual({ tone: 'soon', days: 7 })
+    expect(launchStatus({ stage: 'prep', launchDate: '2026-10-27' }, today)).toMatchObject({ tone: 'soon', days: 0 })
+    expect(launchStatus({ stage: 'prep', launchDate: '2026-11-03' }, today)).toMatchObject({ tone: 'soon', days: 7 })
     expect(launchStatus({ stage: 'prep', launchDate: '2026-11-04' }, today)).toEqual({ tone: 'ok', days: 8 })
   })
   it('跨月跨年也算得對', () => {
-    expect(launchStatus({ stage: 'rd', launchDate: '2027-01-02' }, '2026-12-31')).toEqual({ tone: 'soon', days: 2 })
+    expect(launchStatus({ stage: 'rd', launchDate: '2027-01-02' }, '2026-12-31')).toMatchObject({ tone: 'soon', days: 2 })
   })
 })
 

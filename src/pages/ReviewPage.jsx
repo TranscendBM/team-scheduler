@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { taipeiDateStr } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { sortByNameOrder } from '../utils/peopleOrder'
@@ -23,10 +24,8 @@ function fmtDate(ts) {
   const d = ts.toDate ? ts.toDate() : new Date(ts)
   return d.toLocaleDateString('zh-TW')
 }
-// yyyy-mm-dd，用本地時區的年月日組字串（不能用 toISOString，那個是 UTC，跨時區/接近午夜會差一天）
-function localDateStr(d) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
+// yyyy-mm-dd，固定用台北時區的那一天(不用 toISOString，那是 UTC，接近午夜會差一天)
+const localDateStr = taipeiDateStr
 
 export default function ReviewPage() {
   const { email, isManager, isDelegatedReviewer, reviewDelegation } = useAuth()

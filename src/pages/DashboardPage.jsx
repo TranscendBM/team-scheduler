@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { Link } from 'react-router-dom'
 import { collection, onSnapshot, query, where, doc } from 'firebase/firestore'
@@ -24,13 +25,13 @@ import { buildUpNext } from '../utils/upNext'
 import { memberRotation } from '../utils/memberProfile'
 import { deriveBadges, diffNewBadges, loadSeenBadges, saveSeenBadges } from '../utils/badges'
 import { buildCompanionMessages, avatarKey, avatarKeys } from '../utils/companionMessages'
-import { isLive, launchStatus, sortByLaunch, localTodayStr } from '../utils/newProducts'
+import { isLive, sortByLaunch, localTodayStr, countLaunchAttention } from '../utils/newProducts'
 
 const PROJECT_TYPES = ['event', 'award', 'design', 'seasonal_kv']
 const PROJECT_LINK = { event: '/projects/event', award: '/projects/award', design: '/projects/design', seasonal_kv: '/projects/design' }
 const LEAVE_COLORS = { '特休': '#8b5cf6', '病假': '#f59e0b', '事假': '#6b7280', '出差': '#0ea5e9', '其他': '#d1d5db' }
 
-function todayStr() { return localTodayStr() } // 本機(台北)日期，不是 UTC
+function todayStr() { return taipeiToday() } // 固定台北日期，不看使用者電腦時區
 function addDaysStr(days) { return addDays(todayStr(), days) }
 
 // 主管儀表板：活動／報獎／設計三個獨立區塊共用的卡片渲染（純函式，非元件，避免每次 render 都重新定義元件）
@@ -188,7 +189,7 @@ export default function DashboardPage() {
   // 主管：新品上官網重點。清單依預計上線日排序，逾期/7 天內要上線的標色，最多列 6 筆其餘到完整頁看
   const npToday = localTodayStr()
   const activeNewProducts = sortByLaunch(newProducts.filter(p => !isLive(p)))
-  const newProductAttention = activeNewProducts.filter(p => ['overdue', 'soon'].includes(launchStatus(p, npToday)?.tone)).length
+  const newProductAttention = countLaunchAttention(activeNewProducts, npToday) // { overdue, soon } 分開統計
 
   // 主管：未來一個月的休假預排
   const in30 = addDaysStr(30)

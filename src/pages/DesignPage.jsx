@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { taipeiToday } from '../utils/taipeiDate'
 import Icon from '../components/Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { useSearchParams } from 'react-router-dom'
@@ -170,7 +171,7 @@ export default function DesignPage() {
   const designers = sortPeople(people.filter(p => p.role === 'designer'))
   const planners = sortPeople(people.filter(p => p.role === 'planner'))
   const isKV = form.designSubtype === '季節KV'
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = taipeiToday()
 
   const canSave = form.name && (isKV ? (!!form.startDate && !!form.kvEventDate) : (!!form.startDate && !!form.endDate))
 

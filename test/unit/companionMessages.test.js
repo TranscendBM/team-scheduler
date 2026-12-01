@@ -66,10 +66,20 @@ describe('buildCompanionMessages', () => {
     const calm = buildCompanionMessages({ role: 'designer', today, assignedRequests: [{ status: 'in_progress', dueDate: '2026-12-30' }] })
     expect(calm[0].text).toContain('目前沒有快到期的')
   })
-  it('設計師：交期就是今天不算逾期，但算 3 天內到期；沒填交期不算逾期也不算快到期', () => {
+  it('設計師：交期就是今天不算逾期，說「今天到期」，不混進「3 天內」；沒填交期不算逾期也不算快到期', () => {
     const m = buildCompanionMessages({ role: 'designer', today, assignedRequests: [{ status: 'in_progress', dueDate: today }, { status: 'in_progress' }] })
     const t = m.map(x => x.text).join('|')
     expect(t).not.toContain('超過交期')
+    expect(t).toContain('1 件需求今天到期')
+    expect(t).not.toContain('3 天內到期')
+  })
+  it('設計師：逾期、今天到期、3 天內到期分開計', () => {
+    const d = (n) => new Date(Date.parse(today + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10)
+    const m = buildCompanionMessages({ role: 'designer', today, assignedRequests: [
+      { status: 'in_progress', dueDate: d(-1) }, { status: 'assigned', dueDate: d(0) }, { status: 'assigned', dueDate: d(2) }, { status: 'assigned', dueDate: d(9) }] })
+    const t = m.map(x => x.text).join('|')
+    expect(t).toContain('1 件需求已經超過交期')
+    expect(t).toContain('1 件需求今天到期')
     expect(t).toContain('1 件需求 3 天內到期')
   })
   it('設計師：已送出設計稿(設計確認中)等 planner，不算逾期，也不會說「沒有進行中」', () => {
@@ -99,9 +109,11 @@ describe('buildCompanionMessages', () => {
     expect(m.map(x => x.text).join('|')).not.toContain('結案')
   })
   it('主管：全公司重點，數量為 0 的不顯示', () => {
-    const m = buildCompanionMessages({ role: 'manager', today, manager: { newProductAttention: 2, showsSoon: 0, onLeaveSoon: 3 } })
+    const m = buildCompanionMessages({ role: 'manager', today, manager: { newProductAttention: { overdue: 1, soon: 2 }, showsSoon: 0, onLeaveSoon: 3 } })
     const t = m.map(x => x.text).join('|')
-    expect(t).toContain('2 項新品上官網')
+    expect(t).toContain('1 項新品上官網已逾期')
+    expect(t).toContain('2 項新品上官網即將上線')
+    expect(t).not.toContain('逾期或即將')
     expect(t).toContain('3 筆休假預排')
     expect(t).not.toContain('秀展')
   })

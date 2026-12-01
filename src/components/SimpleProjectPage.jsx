@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { taipeiToday } from '../utils/taipeiDate'
 import Icon from './Icon'
 import { sortPeople } from '../utils/peopleOrder'
 import { useSearchParams } from 'react-router-dom'
@@ -115,7 +116,7 @@ export default function SimpleProjectPage({ type, typeLabel, subtypeOptions, sub
     }
   }
 
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = taipeiToday()
   const dateField = sortBy === 'endDate' ? 'endDate' : 'startDate'
 
   const filtered = projects

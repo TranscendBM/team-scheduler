@@ -5,11 +5,12 @@
 //   間隔天數 = 交期日 − 發稿日(同一天 = 0 天；交期早於發稿日 = 負數)
 //   間隔 < 7 天 → 急件(剛好 7 天不算急件)
 import { REGIONS } from './requestConstants'
+import { taipeiDateStr } from './taipeiDate'
 
 export const URGENT_LEAD_DAYS = 7
 
 const pad = (n) => String(n).padStart(2, '0')
-export const dateStr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+export const dateStr = (d) => taipeiDateStr(d) // 固定台北時區的那一天
 
 // Firestore Timestamp / Date / ISO 字串 / {seconds} → 本地日期 'yyyy-mm-dd'；無法解析回 ''
 export function toLocalDateStr(v) {

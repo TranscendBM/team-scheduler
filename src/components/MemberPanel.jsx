@@ -5,7 +5,7 @@ import CompanionModel from './CompanionModel'
 import ProjectRows from './ProjectRows'
 import BadgeShelf from './BadgeShelf'
 import { PRESENCE_STYLE } from '../utils/presence'
-import { categoryMeta, launchStatus, stageMeta } from '../utils/newProducts'
+import { categoryMeta, launchStatus, launchLabel, stageMeta } from '../utils/newProducts'
 import { statusMeta } from '../utils/requestConstants'
 
 const GRAY = '#86868b'
@@ -192,7 +192,7 @@ export default function MemberPanel({ person, items, modelUrl, presence, badges,
                           style={design ? { color: '#007AFF', background: 'rgba(0,122,255,0.10)' } : { color: GRAY, background: 'rgba(0,0,0,0.05)' }}>{sm.label}</span>
                         <span className="text-xs tabular-nums whitespace-nowrap w-[78px] text-right"
                           style={{ color: lst?.tone === 'overdue' ? '#D70015' : lst?.tone === 'soon' ? '#C77700' : GRAY }}>
-                          {lst?.tone === 'overdue' ? `逾期 ${lst.days} 天` : p.launchDate ? `${p.launchDate.slice(5).replace('-', '/')} 上線` : '日期未定'}
+                          {lst?.tone === 'overdue' || lst?.tone === 'soon' ? launchLabel(lst) : p.launchDate ? `${p.launchDate.slice(5).replace('-', '/')} 上線` : '日期未定'}
                         </span>
                       </a>
                     </li>
