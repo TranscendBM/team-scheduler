@@ -17,11 +17,11 @@ const { initializeApp } = await import('firebase-admin/app')
 initializeApp({ projectId: PROJECT_ID, storageBucket: PROJECT_ID })
 const { getFirestore } = await import('firebase-admin/firestore')
 const { getStorage } = await import('firebase-admin/storage')
-const { completeRequestAttachmentsCore, cancelRequestUploadCore, createStorageAdapter } = await import('../requestUploads.js')
+const { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter } = await import('../requestUploads.js')
 const { initializeTestEnvironment, assertSucceeds, assertFails } = await import('@firebase/rules-unit-testing')
-const { doc, getDoc, setDoc, addDoc, deleteDoc, updateDoc, collection, serverTimestamp, Timestamp, runTransaction } = await import('firebase/firestore')
+const { doc, setDoc, addDoc, deleteDoc, updateDoc, collection, serverTimestamp, Timestamp } = await import('firebase/firestore')
 const { ref, uploadBytes, getDownloadURL, deleteObject } = await import('firebase/storage')
-const { submitNewRequest, createUploadTracker, uploadAttachments, safeStorageFileName, assertAttachmentsUnchanged, pendingUploadState, STALE_UPLOAD_MS } = await import('../../src/utils/requestUpload.js')
+const { submitNewRequest, createUploadTracker, uploadAttachments, safeStorageFileName, pendingUploadState, STALE_UPLOAD_MS } = await import('../../src/utils/requestUpload.js')
 
 const adminDb = getFirestore()
 const bucket = () => getStorage().bucket()
@@ -72,7 +72,7 @@ const rejectPayload = (by) => ({ status: 'rejected', reviewedBy: by, reviewedAt:
 const flaky = (failPaths) => ({ ...storage, remove: async (p) => { if (failPaths.length === 0 || failPaths.includes(p)) throw new Error('delete failed'); return storage.remove(p) } })
 
 // 跟 RequestNewPage 一樣的接線；注入失敗：failUrlAt(取第 n 個檔案的下載連結失敗)、failComplete(後端完成失敗)、cancelStorage(取消時用的 Storage 轉接)
-function newRequestArgs(as, list, { failUrlAt = null, failComplete = false, cancelStorage = storage, onCreated = null } = {}) {
+function newRequestArgs(as, list, { failUrlAt = null, failComplete = false, loseResponse = false, afterComplete = null, cancelStorage = storage, onCreated = null } = {}) {
   const db = ctxAs(as).firestore()
   const clientStorage = ctxAs(as).storage()
   let urls = 0
@@ -97,8 +97,11 @@ function newRequestArgs(as, list, { failUrlAt = null, failComplete = false, canc
     complete: async (id, uploaded) => {
       if (failComplete) throw new Error('complete failed')
       await completeRequestAttachmentsCore(adminDb, storage, as, { requestId: id, attachments: uploaded.map(({ name, storagePath }) => ({ name, storagePath })) })
+      await afterComplete?.(id)
+      if (loseResponse) throw Object.assign(new Error('deadline exceeded'), { code: 'functions/deadline-exceeded' }) // 後端已完成，回應遺失
     },
     cancel: (id) => cancelRequestUploadCore(adminDb, cancelStorage, as, { requestId: id }),
+    confirm: (id, storagePaths) => confirmRequestSubmissionCore(adminDb, as, { requestId: id, storagePaths }),
   }
 }
 
@@ -146,7 +149,7 @@ test('取消也失敗(清理中斷)：需求保留為取消中，manager 與代�
   let id
   const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(2), { failComplete: true, cancelStorage: flaky([]), onCreated: (x) => { id = x } }))
   assert.equal(r.ok, false)
-  assert.equal(r.leftoverRequestId, id)
+  assert.equal(r.leftover.id, id)
   const left = await adminRead(id)
   assert.equal(left.pendingAttachments, 2)
   assert.ok(left.cancelRequestedAt, '取消權已取得，之後的回填會被拒')
@@ -211,45 +214,106 @@ test('另一個分頁在取消之後才完成上傳：回填被拒(需求已被�
   assert.equal(await adminRead(created.id), null)
 })
 
-test('同時編輯同一筆需求的附件：只有一個存得進去，另一個偵測到衝突、清掉自己剛上傳的檔案，不覆蓋對方', async () => {
-  const id = 'edit-race'
-  const base = { name: 'base.pdf', url: 'https://example.com/base', size: 10, storagePath: `attachments/${id}/base.pdf` }
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await setDoc(doc(ctx.firestore(), 'requests', id), { ...fields, submittedBy: SUBMITTER, status: 'pending', attachments: [base], pendingAttachments: 0 })
-    await uploadBytes(ref(ctx.storage(), base.storagePath), new Uint8Array(10), { contentType: 'application/pdf' })
-  })
+test('完成後引用的複本在 final/：提交人(仍是待審核)用客戶端 SDK 新增、覆蓋、刪除 final/ 底下的物件都被 Storage 規則擋，原本的上傳位置不受影響', async () => {
+  const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(1)))
+  assert.equal(r.ok, true)
+  const d = await adminRead(r.id)
+  const finalPath = d.attachments[0].storagePath
+  assert.match(finalPath, /\/final\/[^/]+$/)
+  const mine = ctxAs(SUBMITTER).storage()
+  const before = await bucket().file(finalPath).download()
+  await assertFails(uploadBytes(ref(mine, finalPath), new Uint8Array([9, 9, 9]), { contentType: 'application/pdf' })) // 覆蓋
+  await assertFails(deleteObject(ref(mine, finalPath))) // 刪除
+  await assertFails(uploadBytes(ref(mine, `attachments/${r.id}/final/brand-new.pdf`), new Uint8Array(3), { contentType: 'application/pdf' })) // 在 final/ 新增
+  await assertFails(uploadBytes(ref(mine, `attachments/${r.id}/final/sub/x.pdf`), new Uint8Array(3), { contentType: 'application/pdf' }))
+  assert.deepEqual((await bucket().file(finalPath).download())[0], before[0], '內容完全沒被動到')
+  await assertSucceeds(uploadBytes(ref(mine, `attachments/${r.id}/another-upload.pdf`), new Uint8Array(3), { contentType: 'application/pdf' })) // 原本的上傳位置照舊可用(編輯時新增附件要用)
+})
+
+test('完成後客戶端直接改附件清單被 Firestore 規則擋(只能走 editRequest)：寫入、清空、解除或加上鎖都不行', async () => {
+  const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(2)))
+  const mineDb = ctxAs(SUBMITTER).firestore()
+  await assertFails(updateDoc(doc(mineDb, 'requests', r.id), { attachments: [] }))
+  await assertFails(updateDoc(doc(mineDb, 'requests', r.id), { attachments: [{ name: 'x', url: 'https://x/x', size: 1 }] }))
+  await assertFails(updateDoc(doc(mineDb, 'requests', r.id), { pendingAttachments: 3 }))
+  await assertSucceeds(updateDoc(doc(mineDb, 'requests', r.id), { projectName: '只改欄位照常可以' })) // 其他欄位正常編輯
+  assert.equal((await adminRead(r.id)).attachments.length, 2)
+})
+
+test('編輯(真實規則)：客戶端上傳新檔案後呼叫後端編輯 —— 新增、替換、移除都由後端寫入；失敗時原附件完整保留', async () => {
+  const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(2)))
+  const mineStorage = ctxAs(SUBMITTER).storage()
+  const loaded = (await adminRead(r.id)).attachments.map((a) => a.storagePath)
+  await uploadBytes(ref(mineStorage, `attachments/${r.id}/add-1.pdf`), new Uint8Array(7), { contentType: 'application/pdf' })
+  // 替換第一個、移除第二個
+  await editRequestCore(adminDb, storage, SUBMITTER, { requestId: r.id, fields: { projectName: '編輯後' }, attachments: { expected: loaded, remove: loaded, add: [{ name: '新.pdf', storagePath: `attachments/${r.id}/add-1.pdf` }] } })
+  const after = await adminRead(r.id)
+  assert.equal(after.projectName, '編輯後')
+  assert.deepEqual(after.attachments.map((a) => a.storagePath), [`attachments/${r.id}/final/add-1.pdf`])
+  assert.deepEqual(await objectsUnder(r.id), [`attachments/${r.id}/final/add-1.pdf`])
+  // 失敗(新增的檔案根本沒上傳)：原附件與欄位都不變
+  await assert.rejects(editRequestCore(adminDb, storage, SUBMITTER, { requestId: r.id, fields: { projectName: '不該寫入' }, attachments: { expected: after.attachments.map((a) => a.storagePath), remove: [], add: [{ name: 'x', storagePath: `attachments/${r.id}/ghost.pdf` }] } }), (e) => e.details.code === 'missing-object')
+  const still = await adminRead(r.id)
+  assert.equal(still.projectName, '編輯後')
+  assert.deepEqual(still.attachments, after.attachments)
+})
+
+test('同時編輯同一筆需求的附件(兩個分頁，真實規則與 Storage)：只有一個存得進去，另一個被拒，不覆蓋對方，自己這次的複本被清掉', async () => {
+  const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(1)))
+  const loaded = (await adminRead(r.id)).attachments.map((a) => a.storagePath)
   async function tab(name) {
     const as = ctxAs(SUBMITTER)
-    const db = as.firestore()
-    const clientStorage = as.storage()
-    const tracker = createUploadTracker(id, (p) => deleteObject(ref(clientStorage, p)))
+    const tracker = createUploadTracker(r.id, (p) => deleteObject(ref(as.storage(), p)))
     try {
       const uploaded = await uploadAttachments({
         files: [{ name, size: 5, data: new Uint8Array(5) }], tracker,
-        makePath: (f, i) => `attachments/${id}/${safeStorageFileName(f.name, i)}`,
+        makePath: (f, i) => `attachments/${r.id}/${safeStorageFileName(f.name, i)}`,
         storageApi: {
-          upload: (p, f) => uploadBytes(ref(clientStorage, p), f.data, { contentType: 'application/pdf' }),
-          getUrl: (p) => getDownloadURL(ref(clientStorage, p)),
+          upload: (p, f) => uploadBytes(ref(as.storage(), p), f.data, { contentType: 'application/pdf' }),
+          getUrl: (p) => getDownloadURL(ref(as.storage(), p)),
         },
       })
-      const reqRef = doc(db, 'requests', id)
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(reqRef)
-        assertAttachmentsUnchanged(snap.exists() ? snap.data() : null, [base])
-        tx.update(reqRef, { ...fields, attachments: [base, ...uploaded] })
-      })
-      return { ok: true, uploaded }
+      await editRequestCore(adminDb, storage, SUBMITTER, { requestId: r.id, attachments: { expected: loaded, remove: [], add: uploaded.map(({ name: n, storagePath }) => ({ name: n, storagePath })) } })
+      return { ok: true }
     } catch (e) {
-      await tracker.cleanup()
-      return { ok: false, code: e.code }
+      await tracker.cleanup() // 失敗時客戶端只清自己這次上傳的原檔
+      return { ok: false, code: e.details?.code }
     }
   }
   const [x, y] = await Promise.all([tab('x.pdf'), tab('y.pdf')])
   assert.equal([x.ok, y.ok].filter(Boolean).length, 1)
-  const loser = x.ok ? y : x
-  const winner = x.ok ? x : y
-  assert.equal(loser.code, 'attachments-changed')
-  const d = await adminRead(id)
-  assert.deepEqual(d.attachments.map((a) => a.storagePath), [base.storagePath, winner.uploaded[0].storagePath])
-  assert.deepEqual((await objectsUnder(id)).sort(), [base.storagePath, winner.uploaded[0].storagePath].sort())
+  assert.equal((x.ok ? y : x).code, 'attachments-changed')
+  const d = await adminRead(r.id)
+  assert.equal(d.attachments.length, 2)
+  assert.deepEqual((await objectsUnder(r.id)).sort(), d.attachments.map((a) => a.storagePath).sort(), '資料夾只剩被引用的複本(輸的那個的原檔與複本都已清掉)')
+})
+
+test('完成成功 → 回應遺失 → 主管核准 → 重試：取消被拒，確認同一次提交後恢復成功，不重複建立、已完成的附件完整保留', async () => {
+  const before = (await allRequestIds()).length
+  const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(2), {
+    loseResponse: true,
+    afterComplete: (id) => adminDb.collection('requests').doc(id).update({ status: 'assigned', reviewedBy: MANAGER }), // 主管在回應遺失期間核准
+  }))
+  assert.equal(r.ok, true)
+  assert.equal(r.recovered, true)
+  assert.equal((await allRequestIds()).length, before + 1, '只有一筆需求')
+  const d = await adminRead(r.id)
+  assert.equal(d.status, 'assigned')
+  assert.equal(d.attachments.length, 2)
+  assert.deepEqual((await objectsUnder(r.id)).sort(), d.attachments.map((a) => a.storagePath).sort())
+})
+
+test('拒絕情境：其他帳號不能確認別人的提交；未完成的需求取消後確認不成立；別筆需求的路徑對不上', async () => {
+  const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(1)))
+  const claimed = [`attachments/${r.id}/${(await adminRead(r.id)).attachments[0].storagePath.split('/').pop()}`]
+  await assert.rejects(confirmRequestSubmissionCore(adminDb, MANAGER, { requestId: r.id, storagePaths: claimed }), (e) => e.code === 'permission-denied')
+  await assert.rejects(confirmRequestSubmissionCore(adminDb, DELEGATE, { requestId: r.id, storagePaths: claimed }), (e) => e.code === 'permission-denied')
+  // 別次提交的路徑(同一個帳號、同一筆需求，但檔案不是這次上傳的)
+  await assert.rejects(confirmRequestSubmissionCore(adminDb, SUBMITTER, { requestId: r.id, storagePaths: [`attachments/${r.id}/not-mine.pdf`] }), (e) => e.details?.code === 'mismatch')
+  // 實際未完成：上傳後還沒呼叫完成
+  const db2 = ctxAs(SUBMITTER).firestore()
+  const created = await addDoc(collection(db2, 'requests'), { ...fields, attachments: [], pendingAttachments: 1, submittedBy: SUBMITTER, submittedByName: 'x', status: 'pending', createdAt: serverTimestamp() })
+  await uploadBytes(ref(ctxAs(SUBMITTER).storage(), `attachments/${created.id}/u.pdf`), new Uint8Array(4), { contentType: 'application/pdf' })
+  await assert.rejects(confirmRequestSubmissionCore(adminDb, SUBMITTER, { requestId: created.id, storagePaths: [`attachments/${created.id}/u.pdf`] }), (e) => e.details?.code === 'not-completed')
+  assert.equal((await adminRead(created.id)).pendingAttachments, 1)
 })

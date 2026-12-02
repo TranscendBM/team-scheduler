@@ -151,3 +151,24 @@ describe('resolveSafeAttachmentPath', () => {
     expect(resolveSafeAttachmentPath(att, '')).toBe(null)
   })
 })
+
+describe('後端複本路徑 attachments/{requestId}/final/{檔名}(見 functions/requestUploads.js)', () => {
+  it('合法的複本路徑可以預覽與下載，一樣綁定 requestId；舊的 attachments/{id}/{檔名} 照舊可用', () => {
+    const finalPath = `attachments/${REQUEST_ID}/final/f0-1.pdf`
+    const att = { url: urlFor(finalPath), storagePath: finalPath }
+    expect(resolveSafeAttachmentPath(att, REQUEST_ID)).toBe(finalPath)
+    expect(getSafeAttachmentUrl(att, REQUEST_ID)).toBe(urlFor(finalPath))
+    const legacy = `attachments/${REQUEST_ID}/old.pdf`
+    expect(resolveSafeAttachmentPath({ url: urlFor(legacy), storagePath: legacy }, REQUEST_ID)).toBe(legacy)
+  })
+  it('複本路徑綁錯 requestId、多一層子目錄、中間不是 final、檔名不合法都被拒', () => {
+    const bad = [
+      `attachments/other-req/final/f.pdf`,
+      `attachments/${REQUEST_ID}/final/sub/f.pdf`,
+      `attachments/${REQUEST_ID}/finalx/f.pdf`,
+      `attachments/${REQUEST_ID}/other/f.pdf`,
+      `attachments/${REQUEST_ID}/final/bad name.pdf`,
+    ]
+    for (const p of bad) expect(resolveSafeAttachmentPath({ url: urlFor(p), storagePath: p }, REQUEST_ID)).toBe(null)
+  })
+})

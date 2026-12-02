@@ -2,7 +2,7 @@
 // 與「既有 N 筆附件的待審核需求，提交人編輯/移除/替換/新增」，逐筆數列出 OK 或 FAIL。
 // 同一支腳本可以複製到另一個 commit 的 worktree(例如 git worktree add --detach ../base 215681d)，在該目錄執行，
 // 依該版本的 firestore.rules 是否含 pendingAttachments 自動選擇對應版本的送出流程，用來比對兩個版本。
-// 注意：修正後的回填(附件寫入並解鎖)由後端 callable 負責，這支腳本在 branch 版本用關閉規則的寫入模擬它的結果，
+// 注意：修正後客戶端不能寫附件清單；回填(附件寫入並解鎖)與編輯(新增/移除/替換)由後端 callable 負責，這支腳本在 branch 版本用關閉規則的寫入模擬它的結果，
 // 再量提交人用全部附件編輯需求的規則預算；後端本身的驗證見 functions/test/requestUploads.test.js。
 // 用法(在要量測的版本根目錄，需要 Java)：
 //   npx firebase emulators:exec --project demo-team-scheduler-rules --only firestore,storage "node scripts/measure-attachment-flow.mjs"
@@ -69,10 +69,11 @@ async function createFlow(n) {
       }
       step = 'settle(update)'
       if (FLAVOR === 'branch') {
-        // 修正後的回填由可信後端(callable)寫入，用關閉規則的寫入模擬它的結果；接著量提交人用「全部 N 筆附件」編輯這份需求需要的規則預算
+        // 修正後的回填由可信後端(callable)寫入，用關閉規則的寫入模擬它的結果(後端引用的是 final/ 複本，這裡路徑只是示意)；
+        // 接著量提交人編輯其他欄位(附件原樣送回)的規則預算——客戶端不能再改附件清單，附件的新增/移除/替換見 functions/test/requestUploads.test.js
         await testEnv.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), 'requests', docRef.id), { attachments: uploaded, pendingAttachments: 0 }, { merge: true }) })
         step = 'edit-after-settle(update)'
-        await updateDoc(doc(db, 'requests', docRef.id), { attachments: uploaded })
+        await updateDoc(doc(db, 'requests', docRef.id), { projectName: 'P2', attachments: uploaded })
       } else {
         await updateDoc(doc(db, 'requests', docRef.id), { attachments: uploaded })
       }
@@ -113,6 +114,7 @@ console.log('-- 既有 N 筆附件的待審核需求(提交人)編輯')
 for (const existing of (process.env.NS ? [] : process.env.QUICK ? [10] : [1, 3, 6, 7, 8, 9, 10])) {
   const row = []
   for (const kind of ['edit-fields', 'remove-one', 'replace-one', 'add-one']) {
+    if (FLAVOR === 'branch' && kind !== 'edit-fields') { row.push(`${kind}=backend-only`); continue } // 修正後客戶端不能直接改附件清單
     if (kind === 'add-one' && existing >= 10) { row.push(`${kind}=n/a`); continue }
     const r = await editFlow(existing, kind)
     row.push(`${kind}=${r.ok ? 'OK' : 'FAIL'}`)

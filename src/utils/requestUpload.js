@@ -75,67 +75,83 @@ export function safeStorageFileName(name, idx, { now = Date.now(), random = defa
 }
 
 // ── 新需求的送出流程 ────────────────────────────────────────────────────────
-// 建立需求(pendingAttachments = 要上傳的檔數，附件存好之前主管/代理人不能審核) → 上傳 → 呼叫可信後端完成回填。
+// 建立需求(pendingAttachments = 要上傳的檔數，附件存好之前主管/代理人不能審核；附件清單一定是空的) → 上傳 → 呼叫可信後端完成回填。
 // Firebase 呼叫全部由呼叫端注入，所以失敗路徑可以單元測試。
 //
 // 客戶端不再自己回填附件、解除審核鎖，也不再自己刪檔案或刪需求：
-//   complete(id, uploaded)  callable completeRequestAttachments —— 後端驗證筆數、路徑、Storage 物件後才寫入並解鎖
+//   complete(id, uploaded)  callable completeRequestAttachments —— 後端驗證筆數、路徑、Storage 物件，複製成客戶端寫不到的複本後才引用並解鎖
 //   cancel(id)              callable cancelRequestUpload —— 後端在交易裡先取得取消權(之後的回填一律被拒)，再清理這次上傳的物件，
 //                           最後刪除需求；清理失敗時需求保留為「取消中」，再呼叫一次就會繼續
-// 任何一步失敗就呼叫 cancel。回傳 { ok: true, id } 或 { ok: false, error, leftoverRequestId, cancelError }：
-//   leftoverRequestId = 取消也失敗時的需求 id，呼叫端要記住，下一次送出前先對它重試取消，不會產生重複需求。
-// 特例：complete 的回應遺失(逾時、斷線)但後端其實已經完成，這時 cancel 會回報 already-completed，這次送出視為成功。
-export async function submitNewRequest({ fileCount, createRequest, makeTracker, uploadAll, complete, cancel }) {
+//   confirm(id, paths)      callable confirmRequestSubmission —— 完成的回應遺失、主管已經核准而取消被拒時，確認「這次提交」是否真的完成
+// 任何一步失敗就呼叫 cancel。回傳：
+//   { ok: true, id }                         成功
+//   { ok: true, id, recovered: true }        完成其實成功了(回應遺失)，經 confirm 確認是同一次提交、附件確實由後端完成，才視為成功
+//   { ok: false, error, leftover }           失敗；leftover = { id, storagePaths } 是取消也失敗(例如清理中斷)而留下的需求，
+//                                            呼叫端要記住，下一次送出前先用 resolveUnfinished 處理，不會產生重複需求
+//   { ok: false, error, unresolvedRequestId } 取消被拒(已完成或已審核)但無法確認是這次提交完成的：不當成功、不重複建立，請使用者到「我的需求」查看
+// 不會把 not-pending、not-found、permission-denied、逾時當成成功：只有 confirm 明確回報 completed 才算。
+export async function submitNewRequest({ fileCount, createRequest, makeTracker, uploadAll, complete, cancel, confirm }) {
   let id = null
+  let storagePaths = null
   try {
     id = await createRequest(fileCount)
     if (fileCount > 0) {
       const uploaded = await uploadAll(id, makeTracker(id))
+      storagePaths = uploaded.map((u) => u.storagePath) // 先記下，之後 complete 就算回應遺失，也能用它確認
       await complete(id, uploaded)
     }
     return { ok: true, id }
   } catch (error) {
-    if (!id) return { ok: false, error, leftoverRequestId: null }
-    try {
-      await cancel(id)
-      return { ok: false, error, leftoverRequestId: null }
-    } catch (cancelError) {
-      const code = cancelError?.details?.code
-      if (code === 'already-completed') return { ok: true, id, recovered: true }
-      if (String(cancelError?.code || '').endsWith('not-found')) return { ok: false, error, leftoverRequestId: null }
-      return { ok: false, error, leftoverRequestId: id, cancelError }
-    }
+    if (!id) return { ok: false, error, leftover: null }
+    const r = await resolveUnfinished({ id, storagePaths, cancel, confirm })
+    if (r.state === 'completed') return { ok: true, id, recovered: true }
+    if (r.state === 'cancelled' || r.state === 'gone') return { ok: false, error, leftover: null }
+    if (r.state === 'unconfirmed') return { ok: false, error, leftover: null, unresolvedRequestId: id, cancelError: r.error }
+    return { ok: false, error, leftover: { id, storagePaths }, cancelError: r.error }
   }
 }
 
-// 取消/完成 callable 的錯誤 → 使用者看得懂的訊息
+// 處理一筆沒做完的提交(失敗後的收尾，或下一次送出前處理上次留下的)：先請後端取消；取消被拒時用 confirm 確認這次提交是不是其實已經完成。
+//   'cancelled'   已取消、檔案與需求都清掉
+//   'completed'   這次提交其實已經完成(confirm 確認過同一次提交)
+//   'gone'        需求已經不存在(不算成功，也不算還有東西留著)
+//   'unconfirmed' 取消被拒(已完成或已審核)，但無法確認是這次提交完成的
+//   'failed'      取消失敗(清理中斷、網路…)，需求還在，之後可以重試
+export async function resolveUnfinished({ id, storagePaths, cancel, confirm }) {
+  try {
+    await cancel(id)
+    return { state: 'cancelled' }
+  } catch (error) {
+    if (String(error?.code || '').endsWith('not-found')) return { state: 'gone', error }
+    const code = error?.details?.code
+    if (code === 'already-completed' || code === 'not-pending') {
+      if (!storagePaths || storagePaths.length === 0) return { state: 'unconfirmed', error }
+      try {
+        const r = await confirm(id, storagePaths)
+        if (r?.state === 'completed') return { state: 'completed', status: r.status }
+        return { state: 'unconfirmed', error }
+      } catch (confirmError) {
+        return { state: 'unconfirmed', error, confirmError }
+      }
+    }
+    return { state: 'failed', error }
+  }
+}
+
+// 後端 callable 的錯誤 → 使用者看得懂的訊息
 export function describeUploadError(err) {
   const code = err?.details?.code
   if (code === 'already-completed') return '這筆需求的附件其實已經上傳完成，請重新整理頁面。'
   if (code === 'cleanup-incomplete') return '附件檔案暫時清不乾淨，需求已先保留在「取消中」。請稍後再按一次，系統會從中斷的地方繼續清理。'
   if (code === 'cancelled') return '這筆需求的上傳已經被取消，無法再完成。'
-  if (code === 'not-pending') return '這筆需求已經被審核，不能取消。'
+  if (code === 'not-pending') return '這筆需求已經被審核，不能取消或編輯。'
+  if (code === 'attachments-changed') return '這筆需求的附件在你編輯期間被另一個視窗改過了，請重新整理頁面後再編輯。'
+  if (code === 'attachments-pending') return '這筆需求的附件還沒處理完成，暫時不能編輯。'
+  if (code === 'too-many') return '附件最多 10 個。'
   if (code === 'invalid-flag' || code === 'invalid-state') return '這筆需求的附件狀態異常，請通知主管處理。'
+  if (code === 'object-changed') return '上傳的檔案在驗證期間被更換了，請重新上傳。'
   if (code === 'missing-object' || code === 'unlisted-objects' || code === 'count-mismatch' || code === 'invalid-object-size') return '上傳的檔案與清單不一致，請重新送出。'
   return err?.message || String(err?.code || '操作失敗，請稍後再試')
-}
-
-// ── 編輯時偵測「別的視窗已經改過附件」 ────────────────────────────────────────
-// 兩個分頁編輯同一筆需求時，附件清單是整份覆蓋，後存的會蓋掉先存的(先存的那個檔案變成孤兒)。
-// 送出時在交易裡比對「現在雲端的附件」與「這個分頁載入時的附件」，不一樣就放棄，由呼叫端清掉自己這次上傳的檔案。
-function keyOf(a) { return a?.storagePath || a?.url || a?.name || '' }
-export function sameAttachments(a, b) {
-  const ka = (a || []).map(keyOf).sort()
-  const kb = (b || []).map(keyOf).sort()
-  return ka.length === kb.length && ka.every((k, i) => k === kb[i])
-}
-
-// 在交易裡讀到需求之後呼叫：需求不見了或附件跟載入時不同就丟帶 code 的錯誤(request-missing / attachments-changed)。
-export function assertAttachmentsUnchanged(currentData, expectedAttachments) {
-  if (!currentData) throw Object.assign(new Error('這筆需求已經不存在'), { code: 'request-missing' })
-  if (!sameAttachments(currentData.attachments, expectedAttachments)) {
-    throw Object.assign(new Error('這筆需求的附件在你編輯期間被另一個視窗改過了，請重新整理頁面後再編輯'), { code: 'attachments-changed' })
-  }
 }
 
 // ── 附件沒上傳完的需求(pendingAttachments)在畫面上的狀態 ──────────────────────

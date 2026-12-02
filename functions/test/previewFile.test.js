@@ -69,6 +69,14 @@ test('isAttachmentPathForRequest：只接受精確符合 attachments/{docId}/{�
   assert.equal(isAttachmentPathForRequest('attachments/docA/f.pdf', ''), false)
 })
 
+test('isAttachmentPathForRequest：後端驗證後的複本 attachments/{docId}/final/{檔名} 也接受，但綁定 docId、不能再多一層、中間必須剛好是 final', () => {
+  assert.equal(isAttachmentPathForRequest('attachments/docA/final/f.pdf', 'docA'), true)
+  assert.equal(isAttachmentPathForRequest('attachments/docB/final/f.pdf', 'docA'), false)
+  assert.equal(isAttachmentPathForRequest('attachments/docA/final/sub/f.pdf', 'docA'), false)
+  assert.equal(isAttachmentPathForRequest('attachments/docA/finalx/f.pdf', 'docA'), false)
+  assert.equal(isAttachmentPathForRequest('attachments/docA/final/bad name.pdf', 'docA'), false)
+})
+
 // previewFile 是公開 endpoint，proxy token 驗證不能用 startsWith 前綴比對 —— 那樣攻擊者只要送 1 個字元，
 // 只要那個字元剛好對就會通過，等於把安全性降到猜對 1 碼(base64url 字元集，機率遠高於猜對完整 12 碼)。
 const FULL_TOKEN = 'a1b2c3d4-e5f6-47a8-9b0c-d1e2f3a4b5c6' // 模擬 Firebase Storage 下載 token 的格式(UUID)

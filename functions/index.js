@@ -8,7 +8,7 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getStorage } from 'firebase-admin/storage'
 import { createMailer } from './mailer.cjs'
-import { completeRequestAttachmentsCore, cancelRequestUploadCore, createStorageAdapter } from './requestUploads.js'
+import { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter } from './requestUploads.js'
 import {
   isValidDateString, normalizeDesignerList, normalizeCcList, designerEligibility,
   attachmentsReady, isDelegatedAt, findConflicts, MAX_TEXT_LENGTH,
@@ -96,7 +96,10 @@ export function parseAttachmentStoragePath(rawUrl) {
 export function isAttachmentPathForRequest(path, docId) {
   if (!path || !docId) return false
   const parts = path.split('/')
-  return parts.length === 3 && parts[0] === 'attachments' && parts[1] === docId && /^[A-Za-z0-9._-]{1,200}$/.test(parts[2])
+  // attachments/{docId}/{檔名}(客戶端上傳、舊附件)或 attachments/{docId}/final/{檔名}(後端驗證後的複本，見 requestUploads.js)
+  const nameOk = (n) => /^[A-Za-z0-9._-]{1,200}$/.test(n)
+  if (parts.length === 4) return parts[0] === 'attachments' && parts[1] === docId && parts[2] === 'final' && nameOk(parts[3])
+  return parts.length === 3 && parts[0] === 'attachments' && parts[1] === docId && nameOk(parts[2])
 }
 
 // previewFile 的核心授權判斷，抽成純函式方便測試：回傳這個附件實際可以讀的 Storage 路徑，
@@ -724,6 +727,16 @@ export const completeRequestAttachments = onCall({ region: 'asia-east1', timeout
 export const cancelRequestUpload = onCall({ region: 'asia-east1', timeoutSeconds: 120 }, async (request) => {
   const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
   return cancelRequestUploadCore(db, uploadStorage, callerEmail, request.data)
+})
+// 編輯待審核需求：欄位與附件(新增、移除、替換)在同一個交易裡寫入；客戶端不能直接寫 attachments(見 firestore.rules)
+export const editRequest = onCall({ region: 'asia-east1', timeoutSeconds: 120 }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return editRequestCore(db, uploadStorage, callerEmail, request.data)
+})
+// 完成的回應遺失後的安全重試：確認「這次提交」是否真的由後端完成(只有提交人、附件路徑完全吻合時才回報完成)
+export const confirmRequestSubmission = onCall({ region: 'asia-east1' }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return confirmRequestSubmissionCore(db, callerEmail, request.data)
 })
 
 // ── 新聞稿(ts-press 是另一個 Firebase 專案)：進行中的新聞稿 ──────────────────────

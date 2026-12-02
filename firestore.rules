@@ -57,7 +57,7 @@ service cloud.firestore {
 
     // 「核准發稿(pending → assigned)」與「事後編輯指派/交期/備註」已不在這裡：這兩個動作要確認每位被指派的人
     // 都是目前啟用中的設計師、交期是有效日期、附件都存好了，還要偵測並行修改，Firestore Rules 的文件讀取次數與
-    // 運算式預算做不到(見 isValidAttachment 的說明)，所以改走 Cloud Function(callable reviewRequest，Admin SDK)，
+    // 運算式預算做不到，所以改走 Cloud Function(callable reviewRequest，Admin SDK)，
     // 並且在這份規則裡完全不允許客戶端直接寫這些欄位——不然舊版畫面或自行呼叫 SDK 就能繞過驗證。
     // 這裡只保留不需要查人的「駁回」。
 
@@ -97,53 +97,14 @@ service cloud.firestore {
               && changedOnly(['status', 'completedAt']) && request.resource.data.completedAt == request.time);
     }
 
-    // 附件結構驗證：name/url/size 型別正確、size 落在合理範圍(對應前端 MAX_ATTACHMENT_MB=10)，
-    // storagePath(選填)若存在必須精確對應這個 requestId(attachments/{requestId}/{檔名))。
-    //
-    // 效能設計筆記 —— 這裡曾經因為疊加成本撞到 Firestore「單次請求最多 1000 個運算式」的上限，
-    // 導致合法的 10 筆附件寫入被拒，來回試了很多版本才逼近可行解，記錄下來避免後人重踩：
-    // 1) d.keys().hasOnly([...]) 極貴：無論用在單一附件(4 個允許欄位)或最外層需求文件(11 個
-    //    允許欄位)，只要呼叫就大量吃掉預算，換成 keys().size() 比對(見 isValidRequestCreate 用
-    //    d.keys().size() == 11)可以完全等價地判斷「不多不少剛好這些欄位」，但便宜很多。
-    // 2) 用 let 綁定 + 三元運算子(cond ? a : b)算「可能用不到」的值(例如「有 storagePath 才 split」)
-    //    一樣很貴 —— 即使實際執行時走的是短路的那一支，這個「let + 三元」結構本身的存在就會被
-    //    計入預算，不是只算「實際跑到的路徑」。改成把運算直接內嵌在用 && / || 短路的表達式裡
-    //    (而不是先算好存進 let)才真的便宜。
-    // 3) 因為 1000-expression 預算真的很緊，在「10 筆附件都驗證 storagePath↔requestId 綁定」
-    //    這個前提下，沒有多餘預算再驗證「附件物件是否夾帶允許清單以外的額外欄位」(a.keys() 呼叫
-    //    本身就會超支)。這裡刻意犧牲這項檢查 —— 額外欄位不是安全漏洞(前端/Cloud Function 只會讀
-    //    name/url/size/storagePath 這幾個已知欄位，不會信任或執行任何未知欄位)，只是資料整潔度
-    //    考量，兩者衝突時選擇保留安全性更高的 storagePath↔requestId 綁定。
-    // 4) 函式參數(例如這裡的 a = atts[i]，atts = request.resource.data.attachments)是「每次被用到就重新計算」，
-    //    不是只算一次；let 綁定也一樣。所以成本主要來自「每個欄位被引用了幾次」：舊寫法每筆附件要取 11 次 a，
-    //    現在每個欄位只取一次——name、url 各用一個 matches() 同時檢查型別與長度(型別不符 matches 會求值出錯，
-    //    出錯一律視為不通過)，storagePath 用 get(key, 預設值) 讓「沒有 storagePath」自然通過同一個 matches()。
-    //    RE2 的重複次數上限是 1000，所以 url 的 1~2000 字寫成 {1,1000}.{0,1000}；(?s) 讓 . 也能比對換行。
-    //    storagePath 用 matches() 取代原本三次 split('/')，語意相同(attachments/{這個 id}/{單一檔名})；
-    //    requestId 要先是 [A-Za-z0-9_-]+(Firestore 自動 id 一定符合)才讓它進正規式，避免 id 內容被當成正規式語法。
-    //    實測(emulator)：新建 → 回填 10 筆附件通過，且把上限暫時放寬到 15 筆仍通過、16 筆才超限，
-    //    所以 10 筆有約 5 筆的餘裕；origin/main 的寫法 3 筆就超限。完整流程測試見 firestore.rules.test.js。
-    function isValidAttachment(a, requestId) {
-      return a.name.matches('(?s).{1,300}')
-        && a.url.matches('(?s).{1,1000}.{0,1000}')
-        && a.size > 0 && a.size <= 10485760
-        && a.get('storagePath', 'attachments/' + requestId + '/x').matches('attachments/' + requestId + '/[^/]+');
-    }
-    // Firestore 規則語言不支援對 list 做逐一元素的迴圈驗證，只能在已知上限(10 筆)內逐一 index 檢查
-    function isValidAttachments(atts, requestId) {
-      return atts is list && atts.size() <= 10
-        && (atts.size() == 0 || requestId.matches('[A-Za-z0-9_-]+'))
-        && (atts.size() < 1  || isValidAttachment(atts[0], requestId))
-        && (atts.size() < 2  || isValidAttachment(atts[1], requestId))
-        && (atts.size() < 3  || isValidAttachment(atts[2], requestId))
-        && (atts.size() < 4  || isValidAttachment(atts[3], requestId))
-        && (atts.size() < 5  || isValidAttachment(atts[4], requestId))
-        && (atts.size() < 6  || isValidAttachment(atts[5], requestId))
-        && (atts.size() < 7  || isValidAttachment(atts[6], requestId))
-        && (atts.size() < 8  || isValidAttachment(atts[7], requestId))
-        && (atts.size() < 9  || isValidAttachment(atts[8], requestId))
-        && (atts.size() < 10 || isValidAttachment(atts[9], requestId));
-    }
+    // 附件(requests.attachments)只有可信後端(Cloud Functions 的 callable，Admin SDK)能寫：
+    //  - 新需求只能以「空清單」建立(isValidRequestCreate 要求 attachments 是空陣列)；
+    //  - 提交人更新需求時 attachments 不在可改欄位裡，新增、移除、替換附件一律走 callable editRequest，
+    //    新需求的附件完成回填走 completeRequestAttachments(見 functions/requestUploads.js)。
+    // 原因：客戶端寫進來的 name/url/size/storagePath 無法證明 Storage 上真的有那個物件、也無法證明是哪個版本，
+    // 後端會驗證物件並複製成客戶端寫不到的複本(attachments/{id}/final/ 底下)才引用；規則裡逐筆驗證附件結構
+    // (舊的 isValidAttachment / isValidAttachments)已不需要，一併移除——也不再吃 1000 個運算式的預算(見 docs/firestore-rules-expression-limit.md)。
+    // 既有需求的附件欄位維持原樣可讀，舊附件的預覽與下載不受影響；提交人仍可編輯其他欄位(附件不在變更內即可)。
 
     // ccPlanners(核准/事後編輯時可另外勾選 CC 的 planner 清單)：這裡只驗證型別、上限(10 筆)、
     // 每筆是非空字串 —— 控制在 expression 預算內。是否真的對應「存在、角色是 planner、啟用中」的帳號，
@@ -182,7 +143,7 @@ service cloud.firestore {
         && d.dueDate is string
         && d.description is string
         && d.urgent is bool
-        && isValidAttachments(d.attachments, requestId)
+        && d.attachments is list && d.attachments.size() == 0
         && d.submittedBy == email()
         && d.submittedByName is string
         && d.status == 'pending'
@@ -240,11 +201,8 @@ service cloud.firestore {
       allow create: if whitelisted() && (isValidRequestCreate(id) || isValidSelfCreate());
 
       allow update: if
-          // 提交人：需求仍在待審核時可編輯內容（不可改狀態/提交人），並驗證型別、附件。
-          // 刻意放在最前面：規則依序評估各分支，每個分支都會消耗「單次請求最多 1000 個運算式」的預算，
-          // 附件驗證本來就很吃預算(見 isValidAttachment 的說明)；放在後面時，前面不相關的角色分支先耗掉一大半，
-          // 寫回 3 筆以上附件就會超限被擋(用原本的規則實測：1、2 筆成功，3 筆起失敗)。放最前面，
-          // 其他角色的分支只有在這個分支不成立時才會評估(非提交人在第一個條件就會短路，成本很小)。
+          // 提交人：需求仍在待審核時可編輯內容（不可改狀態/提交人），並驗證型別。附件不在可改欄位裡(只有後端能寫，見上方附件說明)。
+          // 放在最前面：規則依序評估各分支，非提交人在第一個條件就會短路，其他角色的分支只有它不成立時才會評估。
           (whitelisted()
               && resource.data.submittedBy == email()
               && resource.data.status == 'pending'
@@ -252,13 +210,10 @@ service cloud.firestore {
               // pendingAttachments 不在可改欄位裡(客戶端不能解鎖或加鎖)；附件還沒存完(鎖住或取消中)的需求，提交人整份都不能改，
               // 完成回填與取消只能走可信後端。舊需求(沒有這個欄位)與已歸零的需求照常可以編輯，包含更換附件。
               && attachmentsSettled()
-              && changedOnly(['urgent', 'region', 'projectName', 'docTypes', 'dueDate', 'description', 'attachments'])
+              && changedOnly(['urgent', 'region', 'projectName', 'docTypes', 'dueDate', 'description'])
               && request.resource.data.projectName is string && request.resource.data.projectName.size() > 0
               && request.resource.data.region is string && request.resource.data.region.size() > 0
-              && request.resource.data.get('docTypes', []) is list
-              // 直接用 request.resource.data.attachments(欄位存在才驗證)，不用 get('attachments', [])：傳進 isValidAttachments 的
-              // 參數會在函式裡每次被用到時重新計算(約 20 次)，get(...) 比直接取欄位貴很多，是撞上運算式上限的主因之一
-              && (!('attachments' in request.resource.data) || isValidAttachments(request.resource.data.attachments, id)))
+              && request.resource.data.get('docTypes', []) is list)
           // manager 或臨時審核代理人(以 request.time 判定有效期間)：駁回。核准與事後編輯走 callable reviewRequest
           || ((isManager() || isDelegatedReviewer()) && isValidStatus(request.resource.data.status)
             && isRejectTransition())

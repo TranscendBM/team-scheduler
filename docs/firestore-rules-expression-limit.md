@@ -217,3 +217,5 @@ L3，會撞到 1000-expression 上限。完整內容見 `l2-pass.rules` / `l3-fa
 
 沒有效果：把附件欄位綁成 `let`(重新計算)；單獨拿掉 `changedOnly` 或 `pendingAttachmentsMayChange()`(各只省一點)。
 行為邊界都有測試(`test/rules/firestore.rules.test.js` 的「附件完整流程」與「結構驗證」)。
+
+註(後續修改)：附件清單後來改成只有後端能寫(Firestore 規則不再逐筆驗證附件，也不再允許客戶端寫 `attachments`)，上面的 `isValidAttachment` / `isValidAttachments` 寫法與預算優化已移除，附件不再佔用 1000 運算式的預算；這一節保留作為「規則裡逐筆驗證附件為什麼那麼貴、怎麼降」的記錄。

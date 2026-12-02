@@ -1,9 +1,15 @@
 # 發稿流程修正：部署切換、回滾與舊版頁面行為
 
-分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `d8cdfa9`，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
-本修訂新增附件完成/取消的可信後端(兩個 callable)、審核頁並行編輯基準、交易內授權；部署清單、失敗停點與回滾相容性都已更新。
+分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `a2e3c3b`，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
+本修訂：附件清單只有後端能寫(新增/移除/替換/完成/取消/確認)；驗證過的附件複製成客戶端寫不到的 `final/` 複本再引用，消除驗證與解鎖之間的競態，**不需要修改 Storage Rules**；完成的回應遺失後可確認同一次提交而安全恢復。
 
-## 上線阻擋項：transcend-design 站台(未解決前不能部署 Rules)
+## 上線阻擋項一覽(尚未解決的都不能部署)
+
+1. **`transcend-design` 站台**：仍在使用、跑舊流程，Rules 一生效就會壞(下一節，方案 A 待核准)。
+2. **正式環境已部署的 `storage.rules` 是否符合相依前提**：附件複本防護依賴「最後的 catch-all 全擋、`attachments` 底下只有單層 match」，我這邊無法查證(見「附件的版本與寫入權限」)；不成立就改走「待核准：Storage Rules 加強提案」，那時 Storage Rules 變更也是阻擋項。
+3. **真實 Cloud Storage 與兩個瀏覽器分頁的驗證**：只在 Emulator 與程式層測過(見「還沒在真實瀏覽器驗證的場景」)。
+
+## 阻擋項 1：transcend-design 站台(未解決前不能部署 Rules)
 
 只更新 `ts-mkd` 不夠。`transcend-design` 與 `ts-mkd` 共用同一個 Firebase 專案、同一份 Firestore Rules 與 Functions。以下是 2026-12-02 唯讀查到的證據(只對兩個站台做公開的 GET/HEAD 請求，沒有登入、沒有寫入、沒有碰任何資料)：
 
@@ -35,40 +41,63 @@
 
 `ts-mkd` 與 `transcend-design` 使用**同一份已驗證的 `dist`**(只 build 一次)，在**同一個維護窗口**依序更新。兩站與這次的 Functions、Rules 都在同一個 Firebase 專案 `team-scheduler-dc7ce`，共用同一份 Firestore Rules 與 Functions。**部署範圍一律用 `--only` 指定，不得包含 Storage Rules**(`storage`、`storage.rules`)；也不使用不帶範圍的 `firebase deploy`，不使用 `--only hosting`(會同時更新兩站，失敗時分不清停在哪一站)。
 
-### 三個部署單位與彼此的依賴
+### 部署單位與彼此的依賴
 
 | 單位 | 內容 | 部署範圍 |
 |---|---|---|
-| Functions | 三個新 callable：`reviewRequest`(核准、事後編輯的伺服器端驗證)、`completeRequestAttachments`(後端驗證附件後解鎖)、`cancelRequestUpload`(取得取消權、清理、刪未完成的需求)；`notifyOnAssign` / `notifyOnReassign` 寄信前重新驗證收件人 | `functions:reviewRequest,functions:completeRequestAttachments,functions:cancelRequestUpload,functions:notifyOnAssign,functions:notifyOnReassign` |
-| Hosting(兩個站台) | 審核頁改呼叫 callable，編輯保存「開始改的那一刻的原始值」；送出需求改成「先建立、上傳、呼叫後端完成」；編輯用交易；我的需求可取消中斷的需求(後端處理) | `hosting:ts-mkd` 與 `hosting:transcend-design`，分兩次部署同一個 `dist` |
-| Firestore Rules | 封掉客戶端直接核准/事後編輯；建立需求要帶 `pendingAttachments`；客戶端不能改或解除這個旗標，鎖住的需求不能由提交人改或刪；附件驗證改寫(10 筆可通過) | `firestore:rules` |
+| Functions(8 個) | 五個新 callable：`reviewRequest`(核准、事後編輯)、`completeRequestAttachments`(後端驗證附件、複製成複本、解鎖)、`cancelRequestUpload`(取得取消權、清理、刪未完成的需求)、`editRequest`(編輯欄位與附件：新增/移除/替換)、`confirmRequestSubmission`(完成的回應遺失後確認同一次提交)；三個既有函式的行為修改：`previewFile`(接受複本路徑)、`notifyOnAssign` / `notifyOnReassign`(寄信前驗證收件人，附件連結接受複本路徑) | `functions:reviewRequest,functions:completeRequestAttachments,functions:cancelRequestUpload,functions:editRequest,functions:confirmRequestSubmission,functions:previewFile,functions:notifyOnAssign,functions:notifyOnReassign` |
+| Hosting(兩個站台) | 審核頁改呼叫 callable，編輯保存「開始改的那一刻的原始值」；送出需求改成「先以空附件清單建立、上傳、呼叫後端完成」；編輯(欄位與附件)改呼叫 `editRequest`；我的需求可取消中斷的需求(後端處理) | `hosting:ts-mkd` 與 `hosting:transcend-design`，分兩次部署同一個 `dist` |
+| Firestore Rules | 封掉客戶端直接核准/事後編輯；建立需求要帶 `pendingAttachments` 且 `attachments` 必須是空清單；客戶端不能寫附件清單、不能改或解除 `pendingAttachments`；鎖住的需求提交人不能改、不能自己刪 | `firestore:rules` |
 
-不在範圍內：`storage`(Storage Rules)、`firestore:indexes`、上面列出以外的其他 Functions。這個分支不改 `storage.rules`；基準 `215681d` 的 `storage.rules` 是「他部門申請人只能讀自己需求的附件」那一版，正式環境目前跑的是另一個還原版(只存在於主要資料夾尚未提交的修改)，加入 storage 範圍會把它蓋回去。
+**不在範圍內**：`storage`(Storage Rules)、`firestore:indexes`、上面列出以外的其他 Functions。**這個分支不修改 `storage.rules`，這輪的修法也不需要修改它**(見下一節「附件的版本與寫入權限」)；基準 `215681d` 的 `storage.rules` 是「他部門申請人只能讀自己需求的附件」那一版，正式環境目前跑的是另一個還原版(只存在於主要資料夾尚未提交的修改)，加入 storage 範圍會把它蓋回去。
+
+### 附件的版本與寫入權限(為什麼不需要改 Storage Rules)
+
+問題：`storage.rules` 允許提交人在需求待審核時對 `attachments/{requestId}/{檔名}` 新增、覆蓋、刪除。如果後端只是「在交易外確認檔案存在」再寫入 Firestore，驗證與寫入之間、以及解鎖之後到審核之前，提交端仍可刪除或覆蓋檔案，已解鎖的需求就會引用到缺檔或錯誤版本。重查一次檔案只是縮短視窗，不會消除。
+
+做法(`functions/requestUploads.js`)：
+1. 後端驗證客戶端上傳的物件(存在、大小、資料夾裡沒有多餘檔案)，記下當時的內容雜湊(md5)與 generation。
+2. 把物件複製到 `attachments/{requestId}/final/{檔名}`，複製時指定來源 generation，並確認複本的雜湊與大小跟驗證時一致。
+3. Firestore 的附件清單只引用 `final/` 底下的複本；客戶端上傳的原檔在寫入成功後才刪(盡力而為)。
+4. 現有 `storage.rules` 只有 `match /attachments/{requestId}/{fileName}`(單一層)允許客戶端寫，更深一層的路徑落到最後的 `match /{allPaths=**} { allow read, write: if false }`，所以 `final/` 底下的複本客戶端不能新增、覆蓋、刪除，也不能用 SDK 讀(下載連結帶憑證，不經過規則，預覽與下載照舊)。
+
+結果：驗證與複製之間來源被刪或被換，複製會失敗或雜湊不符，完成被拒、需求維持鎖定；複製之後來源怎麼動，都不影響已引用的複本；已解鎖的需求引用的一定是驗證過、客戶端改不到的版本。這些都有 Emulator 測試，事件順序由 hooks 明確控制(`functions/test/requestUploads.test.js` 的「競態」)，並且用真實 Storage 規則驗證客戶端不能動 `final/`(`functions/test/requestUploadLifecycle.test.js`)。
+
+**相依前提(上線前必須確認，這是阻擋項)**：這個設計依賴「正式環境實際部署的 `storage.rules` 仍有那條全擋的 catch-all，而且沒有更寬的 `attachments/{requestId}/{allPaths=**}` 允許」。已知正式規則與 Git 基準版有差異(讀取規則被還原過)，差異是否只限於讀取，**我這邊無法查證**(沒有權限讀取已部署的規則)。部署 Rules/Hosting 之前，請在 Firebase 主控台 Storage → 規則(唯讀檢視即可)確認：(1) 最後有 `match /{allPaths=**} { allow read, write: if false; }`；(2) `attachments` 底下只有單層 `match /attachments/{requestId}/{fileName}`。兩項有一項不成立，這個修法的防護就不成立，**停止部署**，改走下面「待核准」的 Storage Rules 提案。
+
+舊需求的附件仍在 `attachments/{requestId}/{檔名}` 那一層：維持原狀，仍可預覽、下載，**也仍然可以被提交人在待審核時覆蓋或刪除**(這是這次修正之前就有的行為，不在這次範圍；要根治見下面的提案)。
 
 ### 函式清單、部署範圍與回滾相容性
 
-這個分支新增三個 callable(`reviewRequest`、`completeRequestAttachments`、`cancelRequestUpload`)並修改兩個既有觸發器。**基準 `215681d` 沒有那三個 callable**，所以不能「用基準版重新部署」把它們退回去；要讓它們消失只能 `firebase functions:delete`(正式環境操作，需要另外核准)，通常不需要，也不建議(見下表)。
+這個分支新增五個 callable，並修改三個既有函式的行為。**基準 `215681d` 沒有那五個 callable**，所以不能「用基準版重新部署」把它們退回去；要讓它們消失只能 `firebase functions:delete`(正式環境操作，需要另外核准)，通常不需要，也不建議(見下表)。
 
-| 函式 | 基準 `215681d` | 這個分支 | 部署範圍 | 回滾時 |
-|---|---|---|---|---|
-| `reviewRequest`(callable) | **沒有** | 新增：核准、事後編輯的伺服器端驗證 | `functions:reviewRequest` | **保留**。沒人呼叫就沒作用；新版分頁仍開著時還會用到。不能用基準版重部署 |
-| `completeRequestAttachments`(callable) | **沒有** | 新增：驗證筆數、路徑、Storage 物件後寫入附件並解鎖 | `functions:completeRequestAttachments` | **保留**。回滾後仍開著的新版分頁要靠它完成上傳；不能用基準版重部署 |
-| `cancelRequestUpload`(callable) | **沒有** | 新增：取得取消權、清檔案、刪未完成的需求 | `functions:cancelRequestUpload` | **保留**。用來處理回滾前後留下的未完成需求；不能用基準版重部署 |
-| `notifyOnAssign`、`notifyOnReassign`(觸發器) | 有 | 寄信前重新驗證收件人 | `functions:notifyOnAssign,functions:notifyOnReassign` | **可以退回**：在基準版(`ts-wt-baseline`)資料夾用同樣的 `--only` 範圍重新部署這兩個，不會影響上面三個(只指定範圍的部署不會刪除其他函式)。也可以保留，新驗證與舊規則並存沒有問題 |
-| 其他所有函式(`cleanupOnDelete` 等) | 有 | 沒改 | 不在範圍內 | 不動 |
+| 函式 | 基準 `215681d` | 這個分支 | 回滾時 |
+|---|---|---|---|
+| `reviewRequest`(callable) | **沒有** | 新增：核准、事後編輯的伺服器端驗證 | **保留**。沒人呼叫就沒作用；新版分頁仍開著時還會用到。不能用基準版重部署 |
+| `completeRequestAttachments`(callable) | **沒有** | 新增：驗證、複製成複本、解鎖 | **保留**。回滾後仍開著的新版分頁要靠它完成上傳；不能用基準版重部署 |
+| `cancelRequestUpload`(callable) | **沒有** | 新增：取得取消權、清檔案、刪未完成的需求 | **保留**。用來處理回滾前後留下的未完成需求 |
+| `editRequest`(callable) | **沒有** | 新增：編輯欄位與附件(新增、移除、替換)，同一個交易 | **保留**。回滾後仍開著的新版編輯頁要靠它 |
+| `confirmRequestSubmission`(callable) | **沒有** | 新增：完成的回應遺失後確認同一次提交 | **保留** |
+| `previewFile`(onRequest) | 有 | 預覽/下載代理接受 `final/` 複本路徑(向下相容，舊路徑照舊) | **不要退回基準版**：基準版的驗證會拒絕 `final/` 路徑，新流程完成的附件就預覽不了。新版同時接受兩種路徑，保留沒有副作用 |
+| `notifyOnAssign`、`notifyOnReassign`(觸發器) | 有 | 寄信前重新驗證收件人；附件連結接受 `final/` 路徑 | 可以退回基準版(信裡 `final/` 附件的連結會消失，其他不變)，也可以保留；建議保留 |
+| 其他所有函式(`cleanupOnDelete` 等) | 有 | 沒改 | 不動 |
 
-**絕不要用不帶範圍的 `firebase deploy` 或 `--only functions`**：從基準版資料夾這樣部署，Firebase 會詢問是否刪除「原始碼裡沒有的函式」，答 yes 會把三個新 callable 刪掉。
+**絕不要用不帶範圍的 `firebase deploy` 或 `--only functions`**：從基準版資料夾這樣部署，Firebase 會詢問是否刪除「原始碼裡沒有的函式」，答 yes 會把五個新 callable 刪掉。
 
-**三個 callable 要一起部署、一起保留**：新版 Hosting 的新建需求需要 `completeRequestAttachments` 與 `cancelRequestUpload`，審核頁需要 `reviewRequest`。缺任何一個：
-- 缺 `completeRequestAttachments`：新建需求的上傳完成後回填失敗；頁面會呼叫 `cancelRequestUpload` 取消。
+**八個函式要一起部署**：新版 Hosting 的新建需求需要 `completeRequestAttachments`、`cancelRequestUpload`、`confirmRequestSubmission`，編輯頁需要 `editRequest`，審核頁需要 `reviewRequest`，預覽需要新版 `previewFile`。缺任何一個：
+- 缺 `completeRequestAttachments`：新建需求上傳完成後回填失敗；頁面會呼叫 `cancelRequestUpload` 取消。
 - 缺 `cancelRequestUpload`：失敗後無法取消，需求留在「附件未完成」，要靠主控台處理(見回滾章節)。
+- 缺 `confirmRequestSubmission`：完成的回應遺失後無法恢復，使用者會看到「無法確認是否已送出」，需到「我的需求」查看。
+- 缺 `editRequest`：編輯儲存失敗(`functions/not-found`)。
 - 缺 `reviewRequest`：核准與事後編輯回 `functions/not-found`。
+- 沒部署新版 `previewFile`：新流程完成的附件預覽/下載被拒。
 
 ### 舊分頁與新版函式
 
-- **基準版(部署前就開著的舊分頁)**：不會呼叫這三個 callable，不受影響；它的新建與核准會被新 Rules 擋下(見「中間狀態」)。
-- **新版分頁在 Hosting 被回滾之後仍開著**：它們繼續呼叫這三個 callable，只要函式還在就照常運作，所以回滾時不要刪除這三個函式。新建需求在舊 Rules 下會被擋(新分頁多送 `pendingAttachments`)，但回滾**之前**已經建立、還在上傳的需求，仍能透過 `completeRequestAttachments` 完成(Admin SDK 不受 Rules 影響)。
-- **函式更新之後才重新整理的分頁**：callable 的名稱與參數(`requestId`、`attachments: [{name, storagePath}]`)保持相容，之後只能做向下相容的修改；若將來要改參數，要先讓兩個版本並存。
+- **基準版(部署前就開著的舊分頁)**：不會呼叫這些 callable，不受影響；它的新建、核准、改附件會被新 Rules 擋下(見「中間狀態」)。
+- **新版分頁在 Hosting 被回滾之後仍開著**：它們繼續呼叫這些 callable，只要函式還在就照常運作，所以回滾時不要刪除這五個函式。新建需求在舊 Rules 下會被擋(新分頁多送 `pendingAttachments`)，但回滾**之前**已經建立、還在上傳的需求，仍能透過 `completeRequestAttachments` 完成(Admin SDK 不受 Rules 影響)。
+- **Hosting 回滾成舊版之後，新流程完成的附件在舊畫面看不到連結**：舊版前端只認得 `attachments/{id}/{檔名}`，不認得 `final/`；資料與檔案都在，新版畫面回來就看得到。舊畫面也無法刪除這類附件(不會誤刪，只是略過)。
+- **函式更新之後才重新整理的分頁**：callable 的名稱與參數保持相容(`requestId`、`attachments: [{name, storagePath}]`、`fields`、`expected/remove/add`、`storagePaths`)，之後只能做向下相容的修改；若將來要改參數，要先讓兩個版本並存。
 
 ### 部署期間的暫停範圍與恢復條件(適用整個方案 A)
 
@@ -81,7 +110,7 @@
   1. `ts-mkd` 與 `transcend-design` 都載入新版 bundle(通過下面「核對兩站都載入新版 bundle」，兩站都要)。
   2. 共用的 Firestore Rules 已生效(步驟 4 的部署輸出成功)。
   3. **驗證舊分頁的寫入會被擋下**：事先(部署前)用測試帳號(planner、主管各一)在瀏覽器開舊版分頁並保持開著，並備好一筆測試用的待審核需求(只供核准被擋的測試，被擋就不會改動它)；Rules 生效後，在**這個舊分頁**嘗試新建需求與核准，兩者都應該出現 permission-denied，且**沒有建立或改動任何需求**(被擋的寫入不會留下資料，事後在主控台確認沒有新文件、測試需求的狀態沒變)。若舊分頁的寫入沒有被擋，代表 Rules 沒有生效或範圍不對，**不要恢復**，進入「回滾」。
-  4. 新版分頁走一遍待驗證清單的 1~5 項。
+  4. 新版分頁走一遍待驗證清單的 1~7 項。
 - 任何一項不成立：維持暫停，修正或進入「回滾」；不得先放行其中一種操作。
 
 ### 切換順序與各步驟失敗時停在哪裡
@@ -90,12 +119,12 @@
 
 | 步驟 | 指令(都要帶 `--project team-scheduler-dc7ce`) | 失敗時 |
 |---|---|---|
-| 0. 準備 | 通過 lint、`npm test`、`npm run test:rules`、Functions 測試；`npm run build` **只跑一次**，記下 `dist/index.html` 與 `dist/assets/*.js` 的 SHA-256；公告維護窗口，並依上面「部署期間的暫停範圍與恢復條件」暫停新提交、核准、駁回、改派(主管回覆確認)，事先開好舊版測試分頁；確認部署範圍不含 storage | 任何一項失敗：**停在這裡**，什麼都還沒部署 |
-| 1. Functions(五個函式一起) | `npx firebase deploy --only functions:reviewRequest,functions:completeRequestAttachments,functions:cancelRequestUpload,functions:notifyOnAssign,functions:notifyOnReassign --project team-scheduler-dc7ce`；部署後用 `npx firebase functions:list --project team-scheduler-dc7ce`(唯讀)確認五個都在 | **停在這裡**，什麼都不要往下做。新 callable 沒人呼叫，`notifyOn*` 只讓錯誤收件人不寄信，使用者看不到差異；**只部署成功一部分也一樣停**：缺任何一個 callable，新版 Hosting 就會壞(見上方「函式清單」)，所以五個都確認存在才能進步驟 2。修好重試或放棄，不需要回滾其他東西 |
+| 0. 準備 | 通過 lint、`npm test`、`npm run test:rules`、Functions 測試；**唯讀確認正式環境已部署的 `storage.rules` 符合「附件的版本與寫入權限」的相依前提**(最後的 catch-all 全擋、`attachments` 底下只有單層 match，不符就停，改走 Storage Rules 提案)；`npm run build` **只跑一次**，記下 `dist/index.html` 與 `dist/assets/*.js` 的 SHA-256；公告維護窗口，並依上面「部署期間的暫停範圍與恢復條件」暫停新提交、核准、駁回、改派(主管回覆確認)，事先開好舊版測試分頁；確認部署範圍不含 storage | 任何一項失敗(含 Storage 相依前提不成立)：**停在這裡**，什麼都還沒部署 |
+| 1. Functions(八個函式一起) | `npx firebase deploy --only functions:reviewRequest,functions:completeRequestAttachments,functions:cancelRequestUpload,functions:editRequest,functions:confirmRequestSubmission,functions:previewFile,functions:notifyOnAssign,functions:notifyOnReassign --project team-scheduler-dc7ce`；部署後用 `npx firebase functions:list --project team-scheduler-dc7ce`(唯讀)確認八個都在 | **停在這裡**，什麼都不要往下做。新 callable 沒人呼叫；`previewFile` 與 `notifyOn*` 同時接受舊路徑與 `final/` 路徑，舊分頁看不到差異；**只部署成功一部分也一樣停**：缺任何一個，新版 Hosting 就會壞(見上方「函式清單」)，所以八個都確認存在才能進步驟 2。修好重試或放棄，不需要回滾其他東西 |
 | 2. Hosting `ts-mkd` | `npx firebase deploy --only hosting:ts-mkd --project team-scheduler-dc7ce`，之後做下面「核對新版 bundle」 | **停在這裡**，不要部署 Rules、不要動 `transcend-design`。兩站仍是舊版，行為不變；重試即可 |
 | 3. Hosting `transcend-design` | `npx firebase deploy --only hosting:transcend-design --project team-scheduler-dc7ce`(同一個 `dist`，不重新 build)，之後同樣核對 | **停在這裡，不要部署 Rules**。此時 `ts-mkd` 是新版、舊 Rules 下新建需求會被擋：優先重試這一步；來不及就把 `ts-mkd` 的 Hosting 回復到上一版，讓兩站回到一致。**任何一站還在舊版時都不能部署 Rules** |
 | 4. Firestore Rules | `npx firebase deploy --only firestore:rules --project team-scheduler-dc7ce` | 部署被拒(語法錯誤)時 Rules 維持舊版：兩站是新版、Rules 是舊版，新建需求被擋。立刻修正重試；超過幾分鐘修不好，就依「回滾」把兩站 Hosting 回復到上一版 |
-| 5. 驗證 | 兩站首頁與 bundle(下面「核對新版 bundle」)；**舊版測試分頁的新建與核准被擋下**(Rules 生效後才做；這個行為事先已在隔離環境驗證，見下一節)；用測試帳號走一遍「待驗證清單」的 1~6 項 | 驗證失敗：進入「回滾」，先走暫停與檢查 |
+| 5. 驗證 | 兩站首頁與 bundle(下面「核對新版 bundle」)；**舊版測試分頁的新建與核准被擋下**(Rules 生效後才做；這個行為事先已在隔離環境驗證，見下一節)；用測試帳號走一遍「待驗證清單」的 1~7 項(含附件預覽下載、完成回應遺失的重試、編輯附件) | 驗證失敗：進入「回滾」，先走暫停與檢查 |
 | 6. 恢復 | 「部署期間的暫停範圍與恢復條件」四項**全部成立**後，先恢復核准、駁回、改派，再恢復新提交，並通知同仁**強制重新整理(Ctrl+F5)** | — |
 
 `hosting:ts-mkd` 的範圍：Codex 已用 Firebase CLI 15.24.0 與基準版 `firebase.json` 離線確認，篩選結果只有 `ts-mkd`；`hosting:transcend-design` 的寫法同理但尚未驗證。**每一次部署都先看輸出**，確認只列出預期的站台或函式、沒有 storage，不符就中止。
@@ -205,7 +234,7 @@ foreach ($site in 'ts-mkd', 'transcend-design') {
 
 ### 原則
 
-Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組合；**兩個站台(`ts-mkd`、`transcend-design`，凡是部署過的都算)都要退**。三個新 callable 要**保留**(見上方「函式清單」)：沒人呼叫就沒作用，退回後仍開著的新版分頁還要靠它們完成或取消上傳。`notifyOn*` 可以退回基準版，也可以保留。
+Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組合；**兩個站台(`ts-mkd`、`transcend-design`，凡是部署過的都算)都要退**。**五個新 callable 與新版 `previewFile` 要保留**(見上方「函式清單」)：沒人呼叫就沒作用，退回後仍開著的新版分頁要靠它們完成、取消、編輯，已完成的 `final/` 附件也要靠新版 `previewFile` 才預覽得了。`notifyOn*` 可以退回基準版，也可以保留。**Storage Rules 這輪沒有部署，回滾也不需要動它。**
 
 ### 為什麼回滾前要先處理「未完成附件」的需求
 
@@ -214,17 +243,21 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 - 退回後，鎖住的需求(`pendingAttachments > 0`、`attachments` 是空的)**會立刻變成可以被舊分頁核准或駁回**，半成品(沒有附件)就會進入可審核狀態，包括「取消中」(已有 `cancelRequestedAt`)的需求。
 - 取消流程在最後刪除文件之前會再確認狀態仍是「待審核且取消中」；如果退回期間這筆被舊分頁核准了，取消**不會刪除**它，回報 `state-changed`，文件保留給人工處理。
 - 在新版分頁上傳中的需求，回滾**不會**讓完成回填失敗(完成走 callable，不受 Rules 影響)；它會在上傳完成後照常解鎖。所以「完成進行中」的需求不需要處理，等它完成即可。
+- 舊 Rules 允許客戶端直接寫附件清單，所以退回後舊分頁又可以寫入未經後端驗證的附件(回到修正前的行為)；新流程完成的附件(複本在 `final/`)則完整保留、仍可預覽(只要新版 `previewFile` 還在)，只是舊畫面看不到連結。
 
-### 附件鎖的狀態與判讀(主控台的 `requests` 文件欄位)
+### 附件鎖與物件版本的狀態與判讀(主控台的 `requests` 文件欄位與 Storage 資料夾 `attachments/{id}/`)
 
-| 狀態 | 欄位特徵 | 意義 | 回滾前怎麼處理 |
+| 狀態 | 欄位 / 物件特徵 | 意義 | 回滾前怎麼處理 |
 |---|---|---|---|
 | 沒有鎖 | 沒有 `pendingAttachments`，或值是 `0` | 舊資料，或附件已由後端驗證並寫入 | 不用處理 |
-| 上傳中 | `pendingAttachments` 是 1~10 的整數，沒有 `cancelRequestedAt` | 提交人正在上傳，或已中斷 | 等它完成(欄位變 0)；或確認中斷後走取消流程。**不要**把 `pendingAttachments` 改成 0 |
-| 完成進行中 | 同「上傳中」，但 `attachments` 仍空、Storage 資料夾 `attachments/{id}/` 內檔案數等於 `pendingAttachments` | 後端可能正在驗證/寫入(callable 逾時上限 120 秒) | 暫停後等 3 分鐘再查；變成 0 就是完成了。仍沒變而且提交人確認頁面已關閉，才當成「上傳中」處理 |
+| 上傳中 | `pendingAttachments` 是 1~10 的整數，沒有 `cancelRequestedAt`；資料夾裡只有客戶端上傳的原檔(`attachments/{id}/{檔名}`)，沒有 `final/` | 提交人正在上傳，或已中斷 | 等它完成(欄位變 0)；或確認中斷後走取消流程。**不要**把 `pendingAttachments` 改成 0 |
+| 完成進行中 | 同「上傳中」，但資料夾裡已出現 `final/` 底下的複本 | 後端正在複製、寫入(callable 逾時上限 120 秒) | 暫停後等 3 分鐘再查；變成 0 就是完成了。仍沒變而且提交人確認頁面已關閉，才當成「上傳中」處理(取消會把複本一起清掉) |
+| 完成：附件引用 `final/` 複本 | `pendingAttachments` 是 0，`attachments[].storagePath` 是 `attachments/{id}/final/…`，有 `attachmentsCompletedAt`；每個引用的複本物件都存在 | 後端驗證過的版本；客戶端改不到 | 不用處理。**不要刪除 `final/` 底下被引用的物件**；回滾時保留新版 `previewFile` |
+| 完成但複本缺檔 | 附件引用的 `final/` 物件不存在 | 理論上不會發生(客戶端不能刪)；可能是人工在主控台刪了 | 通知工程人員；不要手動改 `attachments` |
+| 完成後殘留原檔 | 資料夾裡除了被引用的 `final/` 複本，還有同名的客戶端原檔 | 完成時刪原檔失敗(盡力而為)，沒人引用 | 不影響任何人，可以日後清理；清理前確認它不在 `attachments[].storagePath` 裡 |
 | 取消進行中 | 有 `cancelRequestedAt`，近 3 分鐘內 | 後端正在清理，結束後文件會消失 | 等 3 分鐘，文件消失就完成了 |
-| 清理失敗(取消中) | 有 `cancelRequestedAt`，超過 3 分鐘仍在；通常有 `cleanupAttempts`、`cleanupFailedPaths` | 檔案沒清乾淨，系統保留文件等重試 | 請提交人在新版「我的需求」按「重試清理並取消」；或主管在主控台先刪 `attachments/{id}/` 底下的檔案、再刪這份文件。**不要**改旗標 |
-| 狀態異常 | `pendingAttachments` 是 `null`、字串、布林、負數、小數或超過 10 | 資料被改壞 | 審核、完成、取消全都不放行；由工程人員處理，不要手動改成 0 |
+| 清理失敗(取消中) | 有 `cancelRequestedAt`，超過 3 分鐘仍在；通常有 `cleanupAttempts`、`cleanupFailedPaths` | 檔案沒清乾淨，系統保留文件等重試 | 請提交人在新版「我的需求」按「重試清理並取消」(會連 `final/` 底下寫到一半的複本一起清)；或主管在主控台先刪 `attachments/{id}/` 底下的檔案(含 `final/`)、再刪這份文件。**不要**改旗標 |
+| 狀態異常 | `pendingAttachments` 是 `null`、字串、布林、負數、小數或超過 10 | 資料被改壞 | 審核、完成、取消、編輯全都不放行；由工程人員處理，不要手動改成 0 |
 
 ### 角色
 
@@ -249,7 +282,7 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
    1. **判斷這次上傳是否已停止**：以提交人的確認為準(已通知該提交人，對方確認沒有開著送出需求的頁面，或已關閉)，再參考上面兩個輔助訊號。
    2. **無法確認這次上傳已停止**(提交人聯絡不上、不確定頁面是否還開著、其他任何疑慮)：**這筆不要處理**，暫停回滾，改日或等提交人回覆。
    3. **確認已停止後，清理前重新核對**：重新開啟該文件(不要用先前查詢的畫面)，確認**仍然**是 `status = pending`、`pendingAttachments > 0`、`attachments` 是空陣列。任何一項不符(代表上傳其實完成了，或有人動過)，**不要動**，回到第 3 步重新查詢。
-   4. **核對通過才清理**：優先由提交人在新版「我的需求」按取消(後端會先取得取消權，之後即使另一個分頁還在傳，它的回填也會被拒，再清檔案、刪需求；清理失敗會保留文件、可重試)。提交人無法操作時，由主管在主控台先刪 `attachments/{文件 id}/` 底下的檔案、再刪該文件；之後請提交人重新送出。
+   4. **核對通過才清理**：優先由提交人在新版「我的需求」按取消(後端會先取得取消權，之後即使另一個分頁還在傳，它的回填也會被拒，再清檔案、刪需求；清理失敗會保留文件、可重試)。提交人無法操作時，由主管在主控台先刪 `attachments/{文件 id}/` 底下的檔案(含 `final/`)、再刪該文件；之後請提交人重新送出。
    - **不要手動把 `pendingAttachments` 改成 0**：這會讓沒有附件的半成品看起來是已完成。
 6. 回到第 3 步重新查詢，直到結果是 0 筆。
 
@@ -267,7 +300,7 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 可以先回滾，但**審核暫停不能省**：
 
 1. 執行人與主管照上面第 1 步先暫停**核准、駁回、改派**(第 1 步第 3 點必須取得確認；提交也盡量照第 1 步第 2 點暫停)。
-2. 照「回滾步驟」退回 Rules 與 Hosting。**三個新 callable 不要刪**。
+2. 照「回滾步驟」退回 Rules 與 Hosting。**五個新 callable 與新版 `previewFile` 不要刪、不要退**。
 3. **退回後立即**重新查詢 `pendingAttachments` 大於 0 的需求，把清單交給主管，標明「附件沒上傳完，不可核准或駁回」(舊分頁擋不住)。
 4. 對清單裡每一筆照上面第 5 步處理。回滾期間新建的需求沒有這個欄位，不在清單裡，不需要處理。「取消中」的需求即使被舊分頁核准，取消也不會刪它(`state-changed`)，但它會是沒有附件的已發稿需求，要請提交人與主管確認。
 5. **全部處理完，且再查一次是 0 筆**，執行人才宣布恢復，並由主管回覆確認後才恢復審核。若有無法確認而不能處理的，那幾筆要一直留在清單上，**主管不得核准或駁回它們**，直到提交人確認或文件被處理。
@@ -282,59 +315,105 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 
 1. Rules：Firebase 主控台 Firestore → 規則 → 版本記錄還原，或在 `215681d` 的內容上重新部署 `firestore:rules`。
 2. Hosting：把已經部署過的站台都退回(`ts-mkd`；若方案 A 也部署了 `transcend-design` 就一併退回)。用主控台 Hosting 的版本記錄回復，或用 `215681d` 重新 build 後指定站台部署。
-3. Functions：**三個新 callable 不要退、不要刪**(`215681d` 沒有它們，也無法用基準版重部署)；`notifyOnAssign`、`notifyOnReassign` 可以在基準版資料夾用 `--only functions:notifyOnAssign,functions:notifyOnReassign --project team-scheduler-dc7ce` 退回，或保留。
+3. Functions：**五個新 callable 不要退、不要刪**(`215681d` 沒有它們，也無法用基準版重部署)，**`previewFile` 也不要退**(基準版會拒絕 `final/` 路徑的附件)；`notifyOnAssign`、`notifyOnReassign` 可以在基準版資料夾用 `--only functions:notifyOnAssign,functions:notifyOnReassign --project team-scheduler-dc7ce` 退回，或保留。
 4. 通知同仁重新整理(新分頁遇到舊規則會看到 permission-denied，狀況與上表「新分頁 + 舊規則」相同；首頁可能被瀏覽器快取最多 1 小時，見上)。
 5. 再查一次 `pendingAttachments` 大於 0，確認是 0 筆，才進入「恢復條件」。
 
 ### 資料相容性
 
 - 修正後建立的需求多一個 `pendingAttachments` 欄位。舊規則的各條更新規則只比對「有變動的欄位」，這個欄位沒變動就不影響舊規則；舊程式碼完全不讀它。
-- 新規則在 `attachments` 裡把 `storagePath` 當成選填，沒有改變既有資料的格式，舊資料不需要搬移。
+- 既有資料的格式沒有改變，舊資料不需要搬移；新流程完成的附件多了 `generation` 欄位，`storagePath` 指向 `attachments/{id}/final/{檔名}`。
+- 舊版前端不認得 `final/` 路徑(不顯示連結、不會刪除它們)，資料與檔案都完整保留，新版畫面回來就看得到。
+
+## 待核准：Storage Rules 加強提案(只是提案，**沒有修改 `storage.rules`，不在任何部署清單裡**)
+
+目前的修法不需要它。提案的用途：(1) 上面「相依前提」不成立時的替代方案(這時它就是**上線阻擋項**)；(2) 根治舊附件(`attachments/{id}/{檔名}` 那一層)仍可被提交人覆蓋或刪除的問題。**沒有你的核准不會動。**
+
+### 要改的路徑與權限
+
+只改 `match /attachments/{requestId}/{fileName}` 這一個區塊的 `update` 與 `delete`；`create`、`read`、最後的 catch-all 全部不動。
+
+| 操作 | 現在 | 提案 | 影響的角色 |
+|---|---|---|---|
+| `create`(新增物件) | 白名單、< 10MB、檔名格式、內容類型、manager 或(待審核的提交人) | **不變**(新需求與編輯要新增原檔，仍要能用) | 無 |
+| `update`(覆蓋既有物件) | 同上 | **只有 manager**(提交人不能再覆蓋任何物件) | 提交人：失去覆蓋。新流程的檔名都帶隨機碼，不會覆蓋；沒有功能受影響 |
+| `delete` | manager 或(待審核的提交人) | **只有 manager**；所有清理交給後端(Admin SDK 不受規則限制) | 提交人：失去刪除(含自己失敗上傳的清理) |
+| `read` | 目前正式環境與 Git 基準版**不同**(已知) | **完全不動，沿用正式環境現行的那一份** | 無 |
+
+兩個站台共用同一份規則(同一個專案)，影響相同。
+
+### 避免覆蓋現有正式設定(最重要)
+
+正式環境的 Storage 規則與 Git 基準版不同(讀取規則被還原過)。**不能直接 `firebase deploy --only storage` 把 repo 的 `storage.rules` 推上去**。流程：
+1. 在主控台 Storage → 規則，**複製目前已部署的完整規則文字**，存成檔案備份(這也是回滾用的來源)。
+2. 把它跟 repo 的 `storage.rules` 做 diff，確認差異只有讀取那一段(以及你已知的)；不是的話先停下來。
+3. 以「已部署的文字」為基礎，只改上表的 `update`、`delete` 兩個 allow，產生提案檔，**再給你看 diff**，核准後才部署。
+4. 部署指令只有 `--only storage`，而且要用提案檔(不是 repo 現有檔)。
+
+### 舊附件與舊分頁相容
+
+- 舊附件的讀取、預覽、下載：不變(讀取規則不動，下載連結帶憑證不經規則)。
+- 舊分頁(基準版)：新增上傳仍可用；它「編輯時刪除被移除的舊附件」與「失敗回滾時刪除自己上傳的檔案」會被擋(只是留下孤兒檔案，不影響資料；需求文件被刪時 `cleanupOnDelete` 還會清資料夾)。
+- 新版分頁：編輯失敗時客戶端清自己上傳的原檔會被擋。**要先配合一個小改動**：讓 `editRequest` 失敗時由後端清理該次宣告的原檔(後端本來就知道路徑)；在那個改動完成並測過之前，不要部署這份規則。
+
+### 測試與回滾
+
+- 測試(`test/rules/storage.rules.test.js` 擴充)：提交人對待審核需求的物件覆蓋、刪除被擋；新增仍可；manager 覆蓋、刪除可；其他角色、未登入、停用帳號行為不變；讀取行為與「已部署版本」一致(以提案檔為準跑，不是用 repo 版本)；`final/` 與其他路徑仍被全擋。
+- 回滾：重新部署第 1 步備份的「已部署規則文字」(或主控台版本記錄還原)。這個回滾只還原權限，不影響任何資料。
+
+### 與其他部署的相依順序
+
+Functions(含 `editRequest` 的後端清理改動) → Hosting(兩站) → Firestore Rules → **最後**才部署 Storage Rules。先部署 Storage Rules 會讓舊分頁與新版編輯頁的清理立刻失敗。
 
 ## 附件上限
 
-- 產品上限維持 10 個(`MAX_ATTACHMENT_COUNT = 10`)。新建 → 上傳 → 後端完成：0、1、3、6、7、10 個附件都可完成；11 個在建立時就被規則擋(`pendingAttachments` 最多 10)，後端也拒絕超過 10 個的清單。
-- 既有 7~10 個附件的待審核需求仍可編輯、移除、替換(Emulator 實測)。與 `215681d` 的對照見 `docs/firestore-rules-expression-limit.md` 最後一節；
+- 產品上限維持 10 個(`MAX_ATTACHMENT_COUNT = 10`)。新建 → 上傳 → 後端完成：0、1、10 個附件都可完成；11 個在建立時就被規則擋(`pendingAttachments` 最多 10)，後端也拒絕超過 10 個的清單；編輯時新增到第 11 個被後端拒絕(`too-many`)。
+- 既有 7~10 個附件的待審核需求仍可編輯其他欄位，附件的移除、替換、新增走 `editRequest`(Emulator 實測)。附件的規則驗證已移到後端，Firestore 規則不再逐筆驗證附件，所以不再有 1000 運算式預算的問題。與 `215681d` 的對照見 `docs/firestore-rules-expression-limit.md` 最後一節；
   `215681d` 的規則在 Emulator 上新建需求回填超過 2 筆附件就超過 1000 運算式的上限。這個結果**只在 Emulator 看到，還沒有在正式 Firestore 驗證**。
 
-## 附件沒存完的需求(pendingAttachments)的狀態與處理
+## 附件沒存完的需求(pendingAttachments)與附件寫入的狀態與處理
 
-附件的完成與取消都由可信後端在 Firestore 交易裡處理，共用同一套狀態判斷(`attachmentLockState`)；Firestore 規則只放行「確實沒有旗標的舊資料或值為 0」。
+所有「寫入附件清單」都由可信後端在 Firestore 交易裡處理(新需求只能以空清單建立；完成、取消、編輯都走 callable)，共用同一套狀態判斷(`attachmentLockState`)；Firestore 規則只放行「確實沒有旗標的舊資料或值為 0」，而且客戶端不能寫 `attachments`。
 
 | 狀態 | 誰能做什麼 |
 |---|---|
 | 建立後上傳中 | 主管、代理人不能核准/駁回(畫面灰掉；callable 與規則也擋)。提交人在「我的需求」看到「附件上傳中」，不能編輯。客戶端不能自己解鎖，只有後端驗證通過才會歸零。 |
-| 後端完成 | 驗證筆數等於建立時宣告的數量、路徑都屬於這筆需求且不重複、Storage 物件都存在且資料夾內沒有多餘檔案、大小合理；大小與下載連結由後端從 Storage 取得，不採用客戶端的值。通過才在交易裡寫入附件並解鎖。重試安全(同一份清單再呼叫回報已完成)。 |
-| 上傳失敗 | 頁面呼叫後端取消：先在交易裡取得取消權(之後的回填一律被拒)，再清這次上傳的檔案，最後刪需求。完成其實成功但回應遺失時，取消會被拒(`already-completed`)，這次送出視為成功。 |
-| 取消先成功 | 之後另一個分頁的完成回填被拒，檔案與需求都已清掉，不會留下指向已刪檔案的需求。 |
-| 完成先成功 | 之後的取消被拒(`already-completed`)，不刪任何檔案。 |
-| 清理中斷/部分失敗 | 需求保留為「取消中」，記錄失敗的路徑與次數，不能審核；提交人在「我的需求」按「重試清理並取消」，系統從中斷處繼續；只清屬於這筆需求資料夾的物件，不動別筆需求、既有附件或其他資料夾。 |
-| 上傳到一半關閉分頁/斷線 | 需求維持鎖定。超過 10 分鐘後「我的需求」顯示「附件未完成」並出現取消按鈕。**10 分鐘只是畫面提醒與按鈕出現的資格，不是上傳已停止的證據**：就算另一個分頁還在上傳，取消取得取消權後它的回填也會被拒。取消生效後才寫進 Storage 的檔案(舊分頁還在傳)可能殘留為孤兒檔案，這是已知限制(Storage 規則不在這次範圍)；需求文件刪除時 `cleanupOnDelete` 還會再清一次資料夾。 |
+| 後端完成 | 驗證筆數等於建立時宣告的數量、路徑都屬於這筆需求且不重複、Storage 物件都存在且資料夾內沒有多餘檔案、大小合理。通過後把物件**複製到 `final/`**(指定來源 generation，確認雜湊一致)，在交易裡寫入複本的引用並解鎖；大小與下載連結由後端取得，不採用客戶端的值。之後才刪客戶端的原檔。重試安全。 |
+| 驗證後、解鎖前提交端刪除或覆蓋來源 | 複製失敗或雜湊不符 → 完成被拒、需求維持鎖定、沒有複本被引用；複製之後才動來源 → 不影響，需求引用的是驗證過的複本(內容、下載都正確)。 |
+| 上傳失敗 | 頁面呼叫後端取消：先在交易裡取得取消權(之後的回填一律被拒)，再清這次上傳的檔案(含寫到一半的 `final/` 複本)，最後刪需求。 |
+| 完成成功但回應遺失 | 頁面先試取消：未核准時回 `already-completed`，已核准時回 `not-pending`；兩種情況都改呼叫 `confirmRequestSubmission` 確認**同一次提交**：必須是提交人本人、附件鎖已解除且有後端完成紀錄、文件引用的複本路徑剛好等於這次上傳的那一組(路徑含需求 id 與隨機檔名)。確認成功才視為送出成功(不重複建立、不刪已完成的附件)。 |
+| 不會被當成成功的情況 | `not-found`、`permission-denied`、逾時、清理中斷、確認被拒(`mismatch`、`not-completed`、`not-verified`、其他帳號)都**不是**成功：回報「無法確認是否已送出，請到我的需求查看」，或保留為待重試的未完成需求，不重複建立。 |
+| 取消先成功 / 完成先成功 | 取消先：之後的完成被拒，檔案與需求都清掉。完成先：之後的取消被拒，不刪任何檔案。 |
+| 清理中斷/部分失敗 | 需求保留為「取消中」，記錄失敗的路徑與次數，不能審核；提交人按「重試清理並取消」從中斷處繼續；只清屬於這筆需求資料夾的物件，不動別筆需求、被引用的附件或其他資料夾。 |
+| 上傳到一半關閉分頁/斷線 | 需求維持鎖定。超過 10 分鐘後「我的需求」顯示「附件未完成」並出現取消按鈕。**10 分鐘只是畫面提醒與按鈕出現的資格，不是上傳已停止的證據**：就算另一個分頁還在上傳，取消取得取消權後它的回填也會被拒。取消生效後才寫進 `attachments/{id}/` 的檔案(舊分頁還在傳)可能殘留；需求被刪除時 `cleanupOnDelete` 還會再清一次資料夾。 |
+| 編輯附件(新增、移除、替換) | 客戶端把新檔案上傳到 `attachments/{id}/`，呼叫 `editRequest`：後端驗證並複製新檔案，欄位與附件在同一個交易裡寫入。載入後別人先改了附件 → 整個放棄(`attachments-changed`)，不覆蓋對方，自己這次寫出的複本被清掉；任何失敗都保留原附件與原欄位。成功後才刪被移除的舊附件與客戶端原檔(盡力而為)。 |
 | 兩個分頁同時送出 | 各自一筆需求、各自的檔案路徑，互不影響；一個失敗只清自己的檔案。 |
-| 兩個分頁同時編輯同一筆 | 存檔時在交易裡比對附件清單，後存的那個會被擋並清掉自己剛上傳的檔案，不覆蓋對方。 |
-| 異常旗標(null、字串、負數、小數、超過 10 …) | 核准、駁回、完成、取消一律不放行；只有確實沒有該欄位的舊資料視為相容。 |
+| 異常旗標(null、字串、負數、小數、超過 10 …) | 核准、駁回、完成、取消、編輯一律不放行；只有確實沒有該欄位的舊資料視為相容。 |
 
 ## 並行編輯(審核頁)
 
 - 儲存時的比對基準(`base`)是使用者**開始改那個欄位時**看到的原始值，在草稿裡固定，之後即時更新(onSnapshot)不會改掉它；只送使用者真的改了的欄位(改回原始值視為沒改)。初次核准時手動改交期套用同一原則。
 - 同一欄位被別人先存：伺服端回報衝突，畫面丟掉該欄位的草稿改顯示最新值，別人的值保留；不同欄位的修改各自保留。
-- 核准與事後編輯的授權(帳號、主管/代理人、代理有效期間)與寫入需求在**同一個 Firestore 交易**裡讀取與判斷，每次交易嘗試都用伺服器時間重新判斷：核准進行中代理被撤銷、帳號被停用、或交易重試時代理剛好到期，都以重試時的狀態為準，需求不會被改動。
+- 核准與事後編輯的授權(帳號、主管/代理人、代理有效期間)與寫入需求在**同一個 Firestore 交易**裡讀取與判斷，每次交易嘗試都用伺服器時間重新判斷。
 
 ## 還沒在真實瀏覽器驗證的場景(需要登入帳號)
 
-審核頁與提交頁需要登入，這邊沒有帳號。**已測到的層級**：純函式與前端實際產生的 payload(單元測試)、後端核心函式(Emulator，Firestore + Storage)、真實 Rules 與 Storage 規則下的完整流程與競態(Emulator 整合測試)。**缺少的**：React 畫面本身(沒有元件測試工具，也沒有用兩個瀏覽器分頁實際操作)。部署前請在 Preview 或測試帳號走一遍：
+審核頁與提交頁需要登入，這邊沒有帳號。**已測到的層級**：純函式與前端實際產生的 payload(單元測試)、後端核心函式(Emulator，Firestore + Storage，事件順序由 hooks 控制)、真實 Firestore Rules 與 Storage 規則下的完整流程與競態(Emulator 整合測試)。**缺少的**：React 畫面本身(沒有元件測試工具，也沒有用兩個瀏覽器分頁實際操作)。部署前請在 Preview 或測試帳號走一遍：
 
-1. planner 新建需求並附 1 / 7 / 10 個附件，成功後「我的需求」顯示正常，主管審核頁可核准。
+1. planner 新建需求並附 1 / 7 / 10 個附件，成功後「我的需求」顯示正常，主管審核頁可核准，附件可預覽與下載(`final/` 複本)。
 2. 上傳途中關閉分頁 → 10 分鐘內主管審核頁顯示「附件還在儲存中」且按鈕不可按；超過 10 分鐘後提交人看得到「附件未完成」，按取消後檔案與需求都清掉；故意讓清理失敗時看到「取消中」與「重試清理並取消」。
-3. **兩個瀏覽器分頁的並行編輯**：A 開始改交期，B 存了同一欄位，A 收到即時更新後才按儲存 → A 看到衝突提示且 B 的值保留；改不同欄位 → 各自保留；初次核准時手動改交期，提交人之後又改了交期 → 核准被擋要求重新確認。
-4. **兩個瀏覽器分頁的取消競態**：分頁 A 上傳中，分頁 B(我的需求)按取消 → A 的完成被拒、需求與檔案清乾淨；A 先完成 → B 的取消被拒、檔案保留。
-5. 審核頁核准：缺設計師、交期格式錯誤、設計師被停用的錯誤訊息文字與重新整理流程。
-6. 代理人視窗在生效/到期時間點(台北時間 00:00)自動切換按鈕，不重新整理也會更新。
-7. 編輯有 7~10 個附件的待審核需求：移除、替換、再新增，以及兩個分頁同時編輯的衝突提示。
-8. 舊分頁(部署前就開著、沒重新整理)新建/核准時看到的錯誤訊息，確認使用者看得懂要重新整理(目前只會顯示 permission-denied)；以及用 215681d build 的舊版頁面連 Emulator 的瀏覽器層驗證(見「舊分頁的寫入阻擋」)。
-9. 寄信一律用 mock 測過；真實寄信(收件人驗證、CC、公司通知信箱)需要在測試用的 Firebase 專案或測試帳號驗證，不要在正式資料上試。
-10. `hosting:ts-mkd` 的篩選結果：Codex 已離線確認只有 `ts-mkd`；實際部署時再看一次輸出。`hosting:transcend-design` 與 `functions:` 範圍的寫法尚未驗證。
-11. 回滾流程(暫停通知與主管確認、主控台篩選、各種附件鎖狀態的判讀與處理、確認上傳已停止、卡住需求的清理)沒有在真實資料上走過。
-12. `transcend-design` 的實際使用人數、Firebase Auth 授權網域是否含它：沒有權限查，未驗證(見「上線阻擋項」)。
-13. 首頁 `/` 的 1 小時快取(`max-age=3600`)在部署後實際造成多少人拿到舊版：需要在真實部署後用一個沒開過的瀏覽器分頁觀察。
-14. 後端取消的 Storage 清理與下載連結(帶憑證的網址)在**真實 Cloud Storage** 上的行為：只對 Storage Emulator 測過，Emulator 與正式環境可能有差異。
+3. **完成的回應遺失**：新建需求時讓完成呼叫逾時(例如瀏覽器開發工具離線)，主管核准後，提交人重試，確認畫面恢復成功、沒有重複需求。
+4. **兩個瀏覽器分頁的並行編輯**：A 開始改交期，B 存了同一欄位，A 收到即時更新後才按儲存 → A 看到衝突提示且 B 的值保留；改不同欄位 → 各自保留；初次核准時手動改交期，提交人之後又改了交期 → 核准被擋要求重新確認。
+5. **兩個瀏覽器分頁的取消競態**：分頁 A 上傳中，分頁 B(我的需求)按取消 → A 的完成被拒、需求與檔案清乾淨；A 先完成 → B 的取消被拒、檔案保留。
+6. **兩個分頁同時編輯附件**：兩個編輯頁載入同一筆需求，各自新增不同檔案後存檔 → 只有一個成功，另一個提示「被另一個視窗改過」。
+7. 編輯有 7~10 個附件的待審核需求：移除、替換、再新增(走 `editRequest`)，失敗時原附件保留。
+8. 審核頁核准：缺設計師、交期格式錯誤、設計師被停用的錯誤訊息文字與重新整理流程。
+9. 代理人視窗在生效/到期時間點(台北時間 00:00)自動切換按鈕，不重新整理也會更新。
+10. 舊分頁(部署前就開著、沒重新整理)新建/核准/改附件時看到的錯誤訊息，確認使用者看得懂要重新整理(目前只會顯示 permission-denied)；以及用 215681d build 的舊版頁面連 Emulator 的瀏覽器層驗證(見「舊分頁的寫入阻擋」)。
+11. 寄信一律用 mock 測過；真實寄信(收件人驗證、CC、公司通知信箱、附件連結)需要在測試用的 Firebase 專案或測試帳號驗證，不要在正式資料上試。
+12. `hosting:ts-mkd` 的篩選結果：Codex 已離線確認只有 `ts-mkd`；實際部署時再看一次輸出。`hosting:transcend-design` 與 `functions:` 範圍的寫法尚未驗證。
+13. 回滾流程(暫停通知與主管確認、主控台篩選、各種附件鎖與物件版本狀態的判讀與處理、確認上傳已停止、卡住需求的清理)沒有在真實資料上走過。
+14. `transcend-design` 的實際使用人數、Firebase Auth 授權網域是否含它：沒有權限查，未驗證(見「上線阻擋項」)。
+15. 首頁 `/` 的 1 小時快取(`max-age=3600`)在部署後實際造成多少人拿到舊版：需要在真實部署後用一個沒開過的瀏覽器分頁觀察。
+16. **真實 Cloud Storage**：複本複製(指定來源 generation)、雜湊比對、下載憑證、清理，只對 Storage Emulator 測過；Emulator 與正式環境可能有差異，部署前請在測試用的 Firebase 專案實際跑一次完整流程。
+17. **正式環境已部署的 `storage.rules` 是否符合相依前提**(最後的 catch-all 全擋、`attachments` 底下只有單層 match)：沒有權限查，未驗證。**這是上線阻擋項**，見「附件的版本與寫入權限」。

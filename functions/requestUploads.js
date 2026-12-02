@@ -1,39 +1,66 @@
-// 新需求的附件上傳：「完成回填」與「取消」都由可信後端(Admin SDK)在 Firestore 交易裡處理。
+// 需求附件的所有「寫入附件清單」都由可信後端(Admin SDK)在 Firestore 交易裡處理：新需求的完成回填、取消，以及編輯時新增/移除/替換附件。
+// 客戶端(Firestore Rules)完全不能寫 attachments：新需求只能以空清單建立，之後的附件變更一律走這裡。
 //
-// 為什麼不讓客戶端自己回填/刪除：
-//  - 回填：客戶端只能保證「我送出的 metadata 長這樣」，不能證明 Storage 上真的有這些物件、筆數與路徑一一對應。
-//    由後端驗證(筆數 = 建立時宣告的 pendingAttachments、路徑屬於這筆需求且不重複、Storage 物件都存在、沒有多餘物件)，
-//    並自己從 Storage 取得大小與下載連結後才寫入，並解除審核鎖(pendingAttachments → 0)。
-//  - 取消：舊作法是客戶端先刪 Storage 檔案、再刪需求文件，若另一個分頁剛好完成回填，會留下指向已刪檔案的需求。
-//    現在先在交易裡「取得取消權」(寫入 cancelRequestedAt)，之後的完成回填一律被拒；取得取消權之後才清理這次上傳的物件。
+// ── 為什麼要把附件「複製到客戶端寫不到的位置」才引用 ───────────────────────────────────────
+// 客戶端上傳的檔案在 attachments/{requestId}/{檔名}，storage.rules 允許提交人在需求待審核時對它新增、覆蓋、刪除。
+// 如果後端只是「在交易外檢查檔案存在」再寫入 Firestore，驗證與寫入之間(以及寫入之後、審核之前)，提交端還是可以刪除或覆蓋這個物件，
+// 讓已解鎖的需求引用到缺檔或錯誤版本；「寫入前再查一次」只是縮短視窗，不會消除。
+// 所以後端完成時：
+//   1. 驗證客戶端上傳的物件(存在、大小、沒有多餘檔案)，記下當時的 md5 與 generation；
+//   2. 把物件複製到 attachments/{requestId}/final/{檔名}(複製時指定來源 generation)，並確認複製出來的內容雜湊與驗證時一致；
+//   3. Firestore 的附件清單只引用 final/ 底下的複本。
+// 現有的 storage.rules 只有 attachments/{requestId}/{fileName}(單一層)這個 match 允許客戶端寫，更深一層的路徑會落到
+// 檔案最後面的 `match /{allPaths=**} { allow read, write: if false }`，所以 final/ 底下的複本客戶端不能新增、覆蓋、刪除，也不能用 SDK 讀
+// (下載連結帶憑證，不經過規則，既有的預覽與下載不受影響)。驗證與複製之間來源被刪或被換，複製會失敗或雜湊不符，完成被拒、需求維持鎖定；
+// 複製之後來源怎麼動都不影響已引用的複本。不需要修改 Storage Rules。
+// (舊需求的附件仍在 attachments/{requestId}/{檔名} 這一層，維持原狀，仍可預覽、下載。)
 //
-// 完成與取消共用同一套狀態判斷(attachmentLockState，見 requestReview.js)，而且都在交易裡重新讀需求再判斷，
-// 兩者對同一份文件的交易會序列化，所以「完成先成功 → 取消被拒、不刪檔」與「取消先成功 → 完成被拒」一定二選一。
-//
-// 清理可重試：清理失敗時文件保留(狀態 cancelling，記錄失敗的路徑與次數)，再呼叫一次取消就會從清理繼續。
-// 已知限制：取消生效「之後」才完成上傳的物件(舊分頁還在傳)可能殘留；需求文件被刪除時 cleanupOnDelete 還會再清一次資料夾，
-// 但那個觸發器是盡力而為。Storage 規則不在這次修改範圍，所以沒有在規則層擋掉取消後的新上傳。
+// ── 狀態與互斥 ────────────────────────────────────────────────────────────────
+// 完成與取消共用同一套狀態判斷(attachmentLockState，見 requestReview.js)，而且都在交易裡重新讀需求再判斷，兩者對同一份文件的交易會序列化：
+// 「完成先成功 → 取消被拒、不刪檔」與「取消先成功 → 完成被拒」一定二選一。取消先在交易裡取得取消權(cancelRequestedAt)，之後才清理。
+// 清理可重試：清理失敗時文件保留(狀態 cancelling，記錄失敗路徑與次數)，再呼叫一次取消會從清理繼續。
+// 失敗時清理只會碰「這次操作自己寫出來的物件」，而且絕不刪除目前文件仍引用的物件。
+// 已知限制：取消生效「之後」才寫進 attachments/{requestId}/ 的檔案(舊分頁還在傳)可能殘留；需求被刪除時 cleanupOnDelete 還會再清一次。
 import { randomUUID } from 'node:crypto'
 import { HttpsError } from 'firebase-functions/v2/https'
 import { FieldValue } from 'firebase-admin/firestore'
-import { attachmentLockState, MAX_ATTACHMENTS } from './requestReview.js'
+import { attachmentLockState, isValidDateString, MAX_ATTACHMENTS } from './requestReview.js'
 
 const FILE_RE = /^[A-Za-z0-9._-]{1,200}$/
 const MAX_FILE_BYTES = 10 * 1024 * 1024
 const MAX_NAME_LENGTH = 300
+export const FINAL_DIR = 'final'
 
 export const attachmentFolder = (requestId) => `attachments/${requestId}/`
 
-export function isPathOfRequest(requestId, path) {
+// 客戶端上傳的位置：attachments/{requestId}/{檔名}(也是舊需求附件的位置)
+export function isDraftPath(requestId, path) {
   if (typeof path !== 'string') return false
   const parts = path.split('/')
   return parts.length === 3 && parts[0] === 'attachments' && parts[1] === requestId && FILE_RE.test(parts[2])
 }
+// 後端驗證後的複本：attachments/{requestId}/final/{檔名}
+export function isFinalPath(requestId, path) {
+  if (typeof path !== 'string') return false
+  const parts = path.split('/')
+  return parts.length === 4 && parts[0] === 'attachments' && parts[1] === requestId && parts[2] === FINAL_DIR && FILE_RE.test(parts[3])
+}
+export const isPathOfRequest = (requestId, path) => isDraftPath(requestId, path) || isFinalPath(requestId, path)
+export const finalPathOf = (requestId, draftPath) => `attachments/${requestId}/${FINAL_DIR}/${draftPath.split('/')[2]}`
 
 const fail = (code, message, detailsCode, extra = {}) => new HttpsError(code, message, { code: detailsCode, ...extra })
-
 const normEmail = (v) => String(v || '').trim().toLowerCase()
 const pathsOf = (atts) => (Array.isArray(atts) ? atts : []).map((a) => a?.storagePath).filter((p) => typeof p === 'string')
+// 編輯用：附件在這筆需求裡的 Storage 路徑。舊附件可能沒有 storagePath，就從下載網址解出；解不出來或不屬於這筆需求的視為「不可定址」，
+// 編輯時不會被移除、也不列入並行比對(前端用同一套規則挑出 expected，見 src/utils/attachmentUrl.js resolveSafeAttachmentPath)。
+function attPath(a, requestId) {
+  let p = typeof a?.storagePath === 'string' ? a.storagePath : null
+  if (p === null) {
+    try { const m = new URL(String(a?.url)).pathname.match(/\/o\/([^/]+)$/); p = m ? decodeURIComponent(m[1]) : null } catch { p = null }
+  }
+  return p && isPathOfRequest(requestId, p) ? p : null
+}
+const editPathsOf = (atts, requestId) => (Array.isArray(atts) ? atts : []).map((a) => attPath(a, requestId)).filter(Boolean)
 const sameSet = (a, b) => a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i])
 
 function parseRequestId(data) {
@@ -42,16 +69,16 @@ function parseRequestId(data) {
   return requestId
 }
 
-// 客戶端宣告的附件：只收 name 與 storagePath；大小、下載連結一律由後端從 Storage 取得，不信任客戶端。
-export function parseDeclaredAttachments(requestId, raw) {
-  if (!Array.isArray(raw) || raw.length < 1) throw fail('invalid-argument', '沒有要回填的附件', 'no-attachments')
+// 客戶端宣告的新附件：只收 name 與 storagePath(必須是客戶端上傳的位置)；大小、連結、版本一律由後端從 Storage 取得
+export function parseDeclaredAttachments(requestId, raw, { allowEmpty = false } = {}) {
+  if (!Array.isArray(raw) || (!allowEmpty && raw.length < 1)) throw fail('invalid-argument', '沒有要回填的附件', 'no-attachments')
   if (raw.length > MAX_ATTACHMENTS) throw fail('invalid-argument', `附件最多 ${MAX_ATTACHMENTS} 個`, 'too-many')
   const seen = new Set()
   return raw.map((a) => {
     const name = a?.name
     const storagePath = a?.storagePath
     if (typeof name !== 'string' || name.length < 1 || name.length > MAX_NAME_LENGTH) throw fail('invalid-argument', '附件名稱不正確', 'invalid-name')
-    if (!isPathOfRequest(requestId, storagePath)) throw fail('invalid-argument', '附件路徑不屬於這筆需求', 'invalid-path', { path: String(storagePath) })
+    if (!isDraftPath(requestId, storagePath)) throw fail('invalid-argument', '附件路徑不屬於這筆需求', 'invalid-path', { path: String(storagePath) })
     if (seen.has(storagePath)) throw fail('invalid-argument', '附件路徑重複', 'duplicate-path', { path: storagePath })
     seen.add(storagePath)
     return { name, storagePath }
@@ -65,6 +92,61 @@ async function readActiveUser(tx, firestoreDb, callerEmail) {
   return snap.data()
 }
 
+// ── Storage：確認客戶端上傳的物件，並複製成後端的複本 ───────────────────────────────
+// 驗證客戶端上傳的物件。strict(新需求)：資料夾裡不能有沒列出的檔案。→ Map(path → { size, md5Hash, generation })
+async function verifyDrafts(storage, requestId, declared, { strict }) {
+  const declaredPaths = declared.map((d) => d.storagePath)
+  const listed = await storage.list(attachmentFolder(requestId))
+  const byPath = new Map(listed.map((o) => [o.path, o]))
+  const missing = declaredPaths.filter((p) => !byPath.has(p))
+  if (missing.length > 0) throw fail('failed-precondition', '有附件的檔案不在儲存空間裡', 'missing-object', { paths: missing })
+  if (strict) {
+    const extra = listed.map((o) => o.path).filter((p) => isDraftPath(requestId, p) && !declaredPaths.includes(p))
+    if (extra.length > 0) throw fail('failed-precondition', '儲存空間裡有沒有列在附件清單的檔案', 'unlisted-objects', { paths: extra })
+  }
+  const badSize = declaredPaths.filter((p) => !(byPath.get(p).size > 0 && byPath.get(p).size <= MAX_FILE_BYTES))
+  if (badSize.length > 0) throw fail('failed-precondition', '有附件的檔案大小不正確(空檔或超過 10MB)', 'invalid-object-size', { paths: badSize })
+  return new Map(declaredPaths.map((p) => [p, byPath.get(p)]))
+}
+
+// 把驗證過的物件複製到 final/ 並確認複本與驗證時是同一份內容。created 記錄這次寫出的複本路徑(失敗時只清這些)。
+// → 要寫進 Firestore 的附件陣列
+async function copyToFinal(storage, requestId, declared, verified, created, hooks) {
+  const out = []
+  for (const d of declared) {
+    const src = verified.get(d.storagePath)
+    const dest = finalPathOf(requestId, d.storagePath)
+    let meta
+    try {
+      meta = await storage.copy(d.storagePath, dest, { sourceGeneration: src.generation })
+      created.push(dest)
+    } catch (e) {
+      throw fail('failed-precondition', '複製附件時來源檔案已經消失或被更換，請重新上傳', 'object-changed', { path: d.storagePath, reason: String(e?.message || e) })
+    }
+    if (!meta || meta.md5Hash !== src.md5Hash || meta.size !== src.size) {
+      throw fail('failed-precondition', '附件在驗證之後被更換了，請重新上傳', 'object-changed', { path: d.storagePath })
+    }
+    const url = await storage.downloadUrl(dest)
+    out.push({ name: d.name, url, size: meta.size, storagePath: dest, generation: meta.generation })
+  }
+  await hooks?.afterCopy?.()
+  return out
+}
+
+// 失敗時清掉「這次操作自己寫出來的複本」，但絕不刪除文件目前仍引用的物件(例如重複的完成呼叫寫出同名複本、其實已被引用)
+async function cleanupCreated(firestoreDb, storage, requestId, created) {
+  if (created.length === 0) return
+  let referenced = []
+  try {
+    const snap = await firestoreDb.collection('requests').doc(requestId).get()
+    referenced = snap.exists ? pathsOf(snap.data().attachments) : []
+  } catch { return } // 讀不到文件就不冒險刪除
+  for (const p of created) {
+    if (referenced.includes(p)) continue
+    try { await storage.remove(p) } catch { /* 刪不掉就留下孤兒複本，不影響任何引用 */ }
+  }
+}
+
 // ── 完成回填 ────────────────────────────────────────────────────────────────
 // 依目前的需求資料判斷能不能完成。→ 'ok'(可以完成) | 'already'(之前已經用同一份附件完成過，重試安全)；其他情況丟錯。
 function judgeCompletion(cur, callerEmail, declaredPaths) {
@@ -73,7 +155,7 @@ function judgeCompletion(cur, callerEmail, declaredPaths) {
   if (cur.status !== 'pending') throw fail('failed-precondition', '這筆需求已經不是待審核狀態', 'not-pending')
   const state = attachmentLockState(cur)
   if (state === 'settled') {
-    if (Array.isArray(cur.attachments) && cur.attachments.length > 0 && sameSet(pathsOf(cur.attachments), declaredPaths)) return 'already'
+    if (cur.attachmentsCompletedAt && sameSet(pathsOf(cur.attachments), declaredPaths.map(finalPathOfAny))) return 'already'
     throw fail('failed-precondition', '這筆需求的附件已經處理完成，不能再回填', 'already-settled')
   }
   if (state === 'cancelling') throw fail('failed-precondition', '這筆需求的上傳已經被取消，不能再回填', 'cancelled')
@@ -84,23 +166,10 @@ function judgeCompletion(cur, callerEmail, declaredPaths) {
   }
   return 'ok'
 }
+// 宣告的客戶端路徑 → 對應的複本路徑(不需要 requestId，路徑本身已含)
+const finalPathOfAny = (draftPath) => { const [a, id, file] = draftPath.split('/'); return `${a}/${id}/${FINAL_DIR}/${file}` }
 
-// 確認 Storage 上的物件跟宣告的路徑一一對應，並取得大小與下載連結。→ 寫進 Firestore 的附件陣列
-async function verifyStorageObjects(storage, requestId, declared) {
-  const listed = await storage.list(attachmentFolder(requestId))
-  const bySize = new Map(listed.map((o) => [o.path, o.size]))
-  const declaredPaths = declared.map((d) => d.storagePath)
-  const missing = declaredPaths.filter((p) => !bySize.has(p))
-  if (missing.length > 0) throw fail('failed-precondition', '有附件的檔案不在儲存空間裡', 'missing-object', { paths: missing })
-  const extra = listed.map((o) => o.path).filter((p) => !declaredPaths.includes(p))
-  if (extra.length > 0) throw fail('failed-precondition', '儲存空間裡有沒有列在附件清單的檔案', 'unlisted-objects', { paths: extra })
-  const badSize = declaredPaths.filter((p) => !(bySize.get(p) > 0 && bySize.get(p) <= MAX_FILE_BYTES))
-  if (badSize.length > 0) throw fail('failed-precondition', '有附件的檔案大小不正確(空檔或超過 10MB)', 'invalid-object-size', { paths: badSize })
-  const urls = await Promise.all(declaredPaths.map((p) => storage.downloadUrl(p)))
-  return declared.map((d, i) => ({ name: d.name, url: urls[i], size: bySize.get(d.storagePath), storagePath: d.storagePath }))
-}
-
-// hooks.beforeCommit：測試用，在 Storage 驗證完、寫入交易開始前呼叫(模擬這段時間裡另一個分頁取消)
+// hooks(測試用)：afterVerify 在驗證完客戶端物件、複製之前；afterCopy 在複製完、寫入交易之前
 export async function completeRequestAttachmentsCore(firestoreDb, storage, callerEmail, data, { hooks } = {}) {
   if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
   const requestId = parseRequestId(data)
@@ -108,26 +177,176 @@ export async function completeRequestAttachmentsCore(firestoreDb, storage, calle
   const declaredPaths = declared.map((d) => d.storagePath)
   const reqRef = firestoreDb.collection('requests').doc(requestId)
 
-  // 1) 交易外先判斷一次(早點給出明確的錯誤，也避免為了一定會失敗的請求去讀 Storage)，再驗證 Storage 物件
+  // 1) 交易外先判斷一次(早點給出明確的錯誤，也避免為了一定會失敗的請求去讀 Storage)
   const pre = await reqRef.get()
   if (judgeCompletion(pre.exists ? pre.data() : null, callerEmail, declaredPaths) === 'already') return { ok: true, alreadyCompleted: true }
-  const attachments = await verifyStorageObjects(storage, requestId, declared)
-  await hooks?.beforeCommit?.()
 
-  // 2) 交易裡重新讀、重新判斷(這段時間取消可能已經取得取消權)，才寫入並解除審核鎖
+  // 2) 驗證客戶端上傳的物件 → 複製成客戶端寫不到的複本，並確認複本與驗證時同一份內容
+  const verified = await verifyDrafts(storage, requestId, declared, { strict: true })
+  await hooks?.afterVerify?.()
+  const created = []
+  let committed = false
+  try {
+    const attachments = await copyToFinal(storage, requestId, declared, verified, created, hooks)
+    // 3) 交易裡重新讀、重新判斷(這段時間取消可能已經取得取消權)，才寫入複本的引用並解除審核鎖
+    const result = await firestoreDb.runTransaction(async (tx) => {
+      await readActiveUser(tx, firestoreDb, callerEmail)
+      const snap = await tx.get(reqRef)
+      if (judgeCompletion(snap.exists ? snap.data() : null, callerEmail, declaredPaths) === 'already') return { ok: true, alreadyCompleted: true }
+      tx.update(reqRef, { attachments, pendingAttachments: 0, attachmentsCompletedAt: FieldValue.serverTimestamp() })
+      return { ok: true, count: attachments.length, committed: true }
+    })
+    committed = !!result.committed
+    if (!result.committed) return result // 另一個重複的呼叫先完成了：複本已被它引用，這裡一律不刪(cleanupCreated 也會跳過被引用的)
+    // 4) 寫入成功之後才刪客戶端上傳的原檔(盡力而為，刪不掉只會留下沒人引用的孤兒檔)
+    for (const p of declaredPaths) { try { await storage.remove(p) } catch { /* ignore */ } }
+    return { ok: true, count: attachments.length }
+  } catch (e) {
+    if (!committed) await cleanupCreated(firestoreDb, storage, requestId, created)
+    throw e
+  }
+}
+
+// ── 編輯附件(新增、移除、替換)與欄位 ───────────────────────────────────────────
+const EDIT_FIELDS = ['urgent', 'region', 'projectName', 'docTypes', 'dueDate', 'description']
+function parseEditFields(raw) {
+  if (raw === undefined) return null
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new HttpsError('invalid-argument', 'fields 格式不正確')
+  const unknown = Object.keys(raw).filter((k) => !EDIT_FIELDS.includes(k))
+  if (unknown.length > 0) throw new HttpsError('invalid-argument', `不允許的欄位：${unknown.join('、')}`)
+  const out = {}
+  if ('urgent' in raw) { if (typeof raw.urgent !== 'boolean') throw new HttpsError('invalid-argument', 'urgent 格式不正確'); out.urgent = raw.urgent }
+  if ('region' in raw) { if (typeof raw.region !== 'string' || !raw.region.trim()) throw new HttpsError('invalid-argument', '請選擇地區'); out.region = raw.region }
+  if ('projectName' in raw) {
+    if (typeof raw.projectName !== 'string' || !raw.projectName.trim() || raw.projectName.length > 200) throw new HttpsError('invalid-argument', '專案名稱不正確(1~200 字)')
+    out.projectName = raw.projectName
+  }
+  if ('docTypes' in raw) {
+    if (!Array.isArray(raw.docTypes) || raw.docTypes.length < 1 || raw.docTypes.length > 30 || raw.docTypes.some((t) => typeof t !== 'string' || !t || t.length > 100)) throw new HttpsError('invalid-argument', '稿件類型不正確')
+    out.docTypes = raw.docTypes
+  }
+  if ('dueDate' in raw) { if (!isValidDateString(raw.dueDate)) throw new HttpsError('invalid-argument', '交期必須是有效的日期(YYYY-MM-DD)'); out.dueDate = raw.dueDate }
+  if ('description' in raw) { if (typeof raw.description !== 'string' || raw.description.length > 10000) throw new HttpsError('invalid-argument', '說明太長'); out.description = raw.description }
+  return out
+}
+
+// 編輯待審核需求。fields：要改的欄位(選填)；attachments：{ expected, remove, add }(選填)——
+//   expected = 使用者載入時看到的附件路徑(並行編輯時比對，不一致就整個放棄，不覆蓋別人已完成的變更)
+//   remove   = 要移除的既有附件路徑(必須是目前文件引用的)
+//   add      = 客戶端新上傳的檔案 [{ name, storagePath }]，後端驗證並複製成複本之後才引用
+// 欄位與附件在同一個交易裡寫入：失敗時兩者都不變，原附件完整保留。
+export async function editRequestCore(firestoreDb, storage, callerEmail, data, { hooks } = {}) {
+  if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
+  const requestId = parseRequestId(data)
+  const fields = parseEditFields(data?.fields)
+  const att = data?.attachments
+  let expected = null
+  let remove = []
+  let declared = []
+  if (att !== undefined) {
+    if (!att || typeof att !== 'object' || Array.isArray(att)) throw new HttpsError('invalid-argument', 'attachments 格式不正確')
+    if (!Array.isArray(att.expected) || att.expected.some((p) => typeof p !== 'string')) throw fail('invalid-argument', '缺少載入時的附件清單，無法比對並行修改', 'missing-expected')
+    expected = att.expected
+    remove = att.remove === undefined ? [] : att.remove
+    if (!Array.isArray(remove) || remove.some((p) => typeof p !== 'string') || new Set(remove).size !== remove.length) throw fail('invalid-argument', '要移除的附件清單不正確', 'invalid-remove')
+    declared = parseDeclaredAttachments(requestId, att.add === undefined ? [] : att.add, { allowEmpty: true })
+  }
+  const attachmentsOp = expected !== null && (remove.length > 0 || declared.length > 0)
+  if (!fields && !attachmentsOp) throw new HttpsError('invalid-argument', '沒有任何變更')
+  const reqRef = firestoreDb.collection('requests').doc(requestId)
+
+  // 依文件目前的內容判斷。→ 新的附件陣列(只有 attachmentsOp 時有意義：保留的 + 待加入的複本由呼叫端補)
+  const judge = (cur) => {
+    if (!cur) throw new HttpsError('not-found', '找不到這筆需求')
+    if (normEmail(cur.submittedBy) !== callerEmail) throw new HttpsError('permission-denied', '只有提交人可以編輯自己的需求')
+    if (cur.status !== 'pending') throw fail('failed-precondition', '這筆需求已經審核，不能再編輯', 'not-pending')
+    if (attachmentLockState(cur) !== 'settled') throw fail('failed-precondition', '這筆需求的附件還沒處理完成，暫時不能編輯', 'attachments-pending')
+    if (!attachmentsOp) return []
+    const curPaths = editPathsOf(cur.attachments, requestId)
+    if (!sameSet(curPaths, expected)) {
+      throw new HttpsError('aborted', '這筆需求的附件在你編輯期間被另一個視窗改過了，請重新整理頁面後再編輯', { code: 'attachments-changed', current: curPaths })
+    }
+    const notCurrent = remove.filter((p) => !curPaths.includes(p))
+    if (notCurrent.length > 0) throw fail('invalid-argument', '要移除的附件不在這筆需求裡', 'invalid-remove', { paths: notCurrent })
+    const inUse = declared.map((d) => d.storagePath).filter((p) => curPaths.includes(p))
+    if (inUse.length > 0) throw fail('invalid-argument', '新附件的路徑與現有附件相同', 'path-in-use', { paths: inUse })
+    const kept = (cur.attachments || []).filter((a) => !remove.includes(attPath(a, requestId)))
+    if (kept.length + declared.length > MAX_ATTACHMENTS) throw fail('failed-precondition', `附件最多 ${MAX_ATTACHMENTS} 個`, 'too-many')
+    return kept
+  }
+
+  // 1) 交易外先判斷一次，再驗證並複製新附件
+  const pre = await reqRef.get()
+  judge(pre.exists ? pre.data() : null)
+  const created = []
+  let committed = false
+  try {
+    let added = []
+    if (declared.length > 0) {
+      const verified = await verifyDrafts(storage, requestId, declared, { strict: false })
+      await hooks?.afterVerify?.()
+      added = await copyToFinal(storage, requestId, declared, verified, created, hooks)
+    }
+    // 2) 同一個交易裡：重新讀、重新判斷(並行編輯在這裡偵測)，寫入欄位與新的附件清單
+    const finalList = await firestoreDb.runTransaction(async (tx) => {
+      await readActiveUser(tx, firestoreDb, callerEmail)
+      const snap = await tx.get(reqRef)
+      const cur = snap.exists ? snap.data() : null
+      const kept = judge(cur)
+      const patch = { ...(fields || {}) }
+      let list = null
+      if (attachmentsOp) {
+        list = [...kept, ...added]
+        patch.attachments = list
+      }
+      tx.update(reqRef, patch)
+      return list
+    })
+    committed = true
+    // 3) 寫入成功之後才刪「被移除的舊附件」與客戶端上傳的原檔(盡力而為：刪不掉只留下沒人引用的檔案)
+    const leftover = []
+    for (const p of [...remove, ...declared.map((d) => d.storagePath)]) {
+      try { await storage.remove(p) } catch { leftover.push(p) }
+    }
+    return { ok: true, attachments: finalList, leftover }
+  } catch (e) {
+    if (!committed) await cleanupCreated(firestoreDb, storage, requestId, created)
+    throw e
+  }
+}
+
+// ── 確認「這次提交」是否已經完成(完成的回應遺失後的安全重試) ────────────────────────────
+// 提交人在 callable 完成的回應遺失後，不知道到底成功了沒；主管可能已經核准，這時取消會回 not-pending。
+// 這支只在「同一次提交」且「附件確實由後端完成」時才回報完成，其他情況一律拒絕，不能把 not-pending / not-found / 逾時當成功：
+//   - 必須是提交人本人(別的帳號一律 permission-denied)
+//   - 需求必須存在，而且附件鎖已解除(有 attachmentsCompletedAt，代表是後端驗證完成的，不是舊資料或別的流程)
+//   - 文件引用的附件路徑，必須剛好等於這次提交上傳的那一組路徑(路徑含 requestId 與隨機檔名，別筆需求或別次提交對不上)
+// 回報的狀態可以是任何審核狀態(已核准、已駁回都代表這次提交確實完成了)。
+export async function confirmRequestSubmissionCore(firestoreDb, callerEmail, data) {
+  if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
+  const requestId = parseRequestId(data)
+  const claimed = data?.storagePaths
+  if (!Array.isArray(claimed) || claimed.length < 1 || claimed.length > MAX_ATTACHMENTS || claimed.some((p) => !isDraftPath(requestId, p))) {
+    throw fail('invalid-argument', '缺少這次提交上傳的檔案路徑', 'invalid-paths')
+  }
   return firestoreDb.runTransaction(async (tx) => {
     await readActiveUser(tx, firestoreDb, callerEmail)
-    const snap = await tx.get(reqRef)
-    if (judgeCompletion(snap.exists ? snap.data() : null, callerEmail, declaredPaths) === 'already') return { ok: true, alreadyCompleted: true }
-    tx.update(reqRef, { attachments, pendingAttachments: 0, attachmentsCompletedAt: FieldValue.serverTimestamp() })
-    return { ok: true, count: attachments.length }
+    const snap = await tx.get(firestoreDb.collection('requests').doc(requestId))
+    if (!snap.exists) throw new HttpsError('not-found', '找不到這筆需求')
+    const cur = snap.data()
+    if (normEmail(cur.submittedBy) !== callerEmail) throw new HttpsError('permission-denied', '只有提交人可以確認自己的提交')
+    const state = attachmentLockState(cur)
+    if (state !== 'settled') throw fail('failed-precondition', '這次提交還沒有完成', 'not-completed', { state })
+    if (!cur.attachmentsCompletedAt) throw fail('failed-precondition', '這筆需求的附件不是由這次提交完成的', 'not-verified')
+    if (!sameSet(pathsOf(cur.attachments), claimed.map(finalPathOfAny))) throw fail('failed-precondition', '這筆需求的附件與這次提交上傳的不一致', 'mismatch')
+    return { ok: true, state: 'completed', status: cur.status }
   })
 }
 
-// ── 取消 ────────────────────────────────────────────────────────────────────
+// ── 取消 ───────────────────────────────────────────────────────────────────
 // 提交人或主管。第一階段(交易)：確認擁有者、狀態、附件鎖，取得取消權(只有 'uploading' 需要寫入；'cancelling' 是重試，直接往下)。
-// 第二階段：清理屬於這次上傳的物件(這筆需求的資料夾；文件上已經登記的附件一律跳過，不會刪)。
-// 第三階段(交易)：確認清乾淨、狀態仍是 cancelling，才刪除需求文件；清不乾淨就保留文件並記錄，讓使用者/主管可以重試。
+// 第二階段：清理屬於這次上傳的物件(這筆需求的資料夾，含 final/ 底下完成到一半寫出的複本；文件上已經登記的附件一律跳過，不會刪)。
+// 第三階段(交易)：確認清乾淨、狀態仍是待審核且取消中，才刪除需求文件；清不乾淨就保留文件並記錄，讓使用者/主管可以重試。
 export async function cancelRequestUploadCore(firestoreDb, storage, callerEmail, data, { hooks } = {}) {
   if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
   const requestId = parseRequestId(data)
@@ -167,12 +386,12 @@ export async function cancelRequestUploadCore(firestoreDb, storage, callerEmail,
     throw fail('internal', '附件檔案清理未完成，需求先保留，請稍後再按一次取消', 'cleanup-incomplete', { paths })
   }
 
-  // 第三階段：刪除需求文件(狀態必須仍是取消中)
+  // 第三階段：刪除需求文件(狀態必須仍是待審核且取消中)
   return firestoreDb.runTransaction(async (tx) => {
     const snap = await tx.get(reqRef)
     if (!snap.exists) return { ok: true, deleted: true }
     const cur = snap.data()
-    // 狀態必須仍是「待審核 + 取消中」。不是的話(例如 Rules 被退回舊版期間，舊版畫面核准了這筆鎖住的需求)絕不刪除，保留文件讓人工處理
+    // 不是的話(例如 Rules 被退回舊版期間，舊版畫面核准了這筆鎖住的需求)絕不刪除，保留文件讓人工處理
     if (cur.status !== 'pending' || attachmentLockState(cur) !== 'cancelling') throw fail('failed-precondition', '這筆需求的狀態在清理期間改變了，已停止', 'state-changed')
     tx.delete(reqRef)
     return { ok: true, deleted: true }
@@ -181,25 +400,38 @@ export async function cancelRequestUploadCore(firestoreDb, storage, callerEmail,
 
 // ── 正式環境的 Storage 轉接(測試可以換成假的，也可以對 Storage Emulator 用同一份) ─────────────────────
 export function createStorageAdapter(getBucket) {
-  return {
+  const toMeta = (path, m) => ({ path, size: Number(m?.size), md5Hash: m?.md5Hash, generation: String(m?.generation ?? '') })
+  const adapter = {
     async list(prefix) {
       const [files] = await getBucket().getFiles({ prefix })
-      return files.filter((f) => !f.name.endsWith('/')).map((f) => ({ path: f.name, size: Number(f.metadata?.size) }))
+      return files.filter((f) => !f.name.endsWith('/')).map((f) => toMeta(f.name, f.metadata))
     },
-    // 與用戶端 getDownloadURL 同一種網址(attachmentUrl.js 的驗證格式)：沒有下載憑證就建立一個
+    async stat(path) {
+      try {
+        const [m] = await getBucket().file(path).getMetadata()
+        return toMeta(path, m)
+      } catch (e) {
+        if (e?.code === 404) return null
+        throw e
+      }
+    },
+    // 複製並回傳複本的中繼資料。sourceGeneration：指定要複製的來源版本(正式 GCS 會以這個版本為準，來源已被更換就失敗)
+    async copy(src, dest, { sourceGeneration } = {}) {
+      const bucket = getBucket()
+      const source = sourceGeneration ? bucket.file(src, { generation: sourceGeneration }) : bucket.file(src)
+      await source.copy(bucket.file(dest))
+      return adapter.stat(dest)
+    },
+    // 與用戶端 getDownloadURL 同一種網址(attachmentUrl.js 的驗證格式)：複本一律換一個新的下載憑證
     async downloadUrl(path) {
       const bucket = getBucket()
-      const file = bucket.file(path)
-      const [meta] = await file.getMetadata()
-      let token = String(meta?.metadata?.firebaseStorageDownloadTokens || '').split(',')[0]
-      if (!token) {
-        token = randomUUID()
-        await file.setMetadata({ metadata: { firebaseStorageDownloadTokens: token } })
-      }
+      const token = randomUUID()
+      await bucket.file(path).setMetadata({ metadata: { firebaseStorageDownloadTokens: token } })
       return `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(path)}?alt=media&token=${token}`
     },
     async remove(path) {
       await getBucket().file(path).delete({ ignoreNotFound: true })
     },
   }
+  return adapter
 }
