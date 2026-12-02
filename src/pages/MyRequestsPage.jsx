@@ -12,7 +12,7 @@ import { useNotifications } from '../contexts/NotificationsContext'
 import { statusMeta } from '../utils/requestConstants'
 import { groupRequestsForList, sortByDueDate } from '../utils/requestActions'
 import { urgentInfo } from '../utils/requestUrgency'
-import { pendingUploadState, describeUploadError } from '../utils/requestUpload'
+import { pendingUploadState, describeUploadError, cleanupNeedsManual } from '../utils/requestUpload'
 import RequestDetailModal from '../components/RequestDetailModal'
 import CountBadge from '../components/CountBadge'
 
@@ -123,7 +123,7 @@ export default function MyRequestsPage() {
         </div>
         {r.status === 'pending' && pendingUploadState(r, nowMs) === 'uploading' && <span className="text-xs text-amber-600">附件上傳中</span>}
         {r.status === 'pending' && pendingUploadState(r, nowMs) === 'stale' && <span className="text-xs text-red-500">附件未完成</span>}
-        {r.status === 'pending' && pendingUploadState(r, nowMs) === 'cancelling' && <span className="text-xs text-red-500">取消中</span>}
+        {r.status === 'pending' && pendingUploadState(r, nowMs) === 'cancelling' && <span className="text-xs text-red-500">{cleanupNeedsManual(r) ? '清理未完成' : '取消中'}</span>}
         {r.status === 'pending' && pendingUploadState(r, nowMs) === 'invalid' && <span className="text-xs text-red-500">附件異常</span>}
         {r.status === 'pending' && pendingUploadState(r, nowMs) === 'none' && <span className="text-xs text-blue-400">可編輯</span>}
         <span className={`text-xs px-2 py-0.5 rounded-full ${meta.color}`}>{meta.label}</span>
@@ -210,7 +210,9 @@ export default function MyRequestsPage() {
         ) : detailLive?.status === 'pending' && ['stale', 'cancelling'].includes(pendingUploadState(detailLive, nowMs)) ? (
           <div className="space-y-2">
             <p className="text-sm text-red-600">
-              {pendingUploadState(detailLive, nowMs) === 'cancelling'
+              {pendingUploadState(detailLive, nowMs) === 'cancelling' && cleanupNeedsManual(detailLive)
+                ? '清理未完成：有檔案複本需要人工確認，系統已保留這筆需求與檔案(沒有取消、也沒有刪除)。請通知主管或工程人員處理，處理完成後再按「重試清理並取消」；請不要重新送出。'
+                : pendingUploadState(detailLive, nowMs) === 'cancelling'
                 ? '這筆需求正在取消：檔案清理還沒完成(可能是上次清理中斷)。主管暫時無法審核；請再按一次，系統會從中斷的地方繼續清理。'
                 : '這筆需求的附件沒有上傳完成(可能是上傳到一半關閉了頁面或斷線)，主管無法審核。請取消後重新送出。'}
             </p>

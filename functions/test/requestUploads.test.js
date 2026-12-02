@@ -13,7 +13,7 @@ const { initializeApp } = await import('firebase-admin/app')
 const { getFirestore, FieldValue } = await import('firebase-admin/firestore')
 const { getStorage } = await import('firebase-admin/storage')
 const { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter } = await import('../requestUploads.js')
-const { reviewRequestCore } = await import('../index.js')
+const { reviewRequestCore, handleCleanupOnDelete, cleanupOnDelete, runCleanupOldAttachments } = await import('../index.js')
 const { attachmentLockState } = await import('../requestReview.js')
 
 const db = getFirestore()
@@ -262,10 +262,16 @@ test('競態：複製後、解鎖前，來源被覆蓋 → 完成成功，需求
   assert.equal(a.size, Buffer.byteLength('原本驗證過的內容'))
 })
 
-test('競態：複製後、解鎖前，另一個分頁取消 → 完成被拒，這次寫出的複本被清掉，需求與檔案都不留', async () => {
+test('競態：複製後、解鎖前，另一個分頁取消 → 取消保留這次尚未記錄的複本(cleanup-manual)，完成被拒並用自己記錄的 generation 清掉複本；再取消一次就乾淨了', async () => {
   await putRequest('r', { pendingAttachments: 2 })
   await upload('r', 2)
-  await rejects(complete('r', declare('r', 2), PLANNER, { hooks: { afterCopy: () => cancel('r') } }), 'not-found')
+  let cancelErr
+  const hooks = { afterCopy: () => cancel('r').catch((e) => { cancelErr = e }) }
+  await rejects(complete('r', declare('r', 2), PLANNER, { hooks }), 'failed-precondition', 'cancelled')
+  assert.equal(cancelErr.details.code, 'cleanup-manual', '取消不能刪「沒有可信版本」的複本，需求先保留')
+  assert.equal(await exists('r'), true)
+  assert.deepEqual(await finalObjects('r'), [], '完成這一邊用自己記錄的 generation 清掉了自己獨占的複本')
+  await cancel('r') // 沒有東西要保護了(待查記錄的物件已不在，自動移除)
   assert.equal(await exists('r'), false)
   assert.deepEqual(await objectsOf('r'), [])
 })
@@ -274,7 +280,8 @@ test('競態：取消取得取消權但清理失敗(需求保留為取消中) �
   await putRequest('r', { pendingAttachments: 1 })
   await upload('r', 1)
   const hooks = {
-    afterCopy: () => cancel('r', PLANNER, undefined, flaky(['attachments/r/f0.pdf'])).catch((e) => { assert.equal(e.details.code, 'cleanup-incomplete') }),
+    // 原檔刪不掉(暫時性)，而且這次完成剛寫出的複本還沒有記錄 → 兩種都有；受保護的複本優先回報 cleanup-manual
+    afterCopy: () => cancel('r', PLANNER, undefined, flaky(['attachments/r/f0.pdf'])).catch((e) => { assert.equal(e.details.code, 'cleanup-manual') }),
   }
   await rejects(complete('r', declare('r', 1), PLANNER, { hooks }), 'failed-precondition', 'cancelled')
   assert.equal(attachmentLockState(await getRequest('r')), 'cancelling')
@@ -389,13 +396,17 @@ test('取消：清理中斷(部分刪不掉)→ 文件保留為取消中並記�
   assert.equal((await storage.list('avatars/')).length, 1)
 })
 
-test('取消：完成寫出一半的複本(final/)也會被取消清掉', async () => {
+test('取消：資料夾裡有「沒有可信版本」的 final/ 物件(沒有任何清理記錄)→ 不刪、不當成已取消；需求保留並記為需人工確認', async () => {
   await putRequest('r', { pendingAttachments: 1 })
   await upload('r', 1)
   await putObject('attachments/r/final/f0.pdf', 'half-written copy')
-  await cancel('r')
-  assert.equal(await exists('r'), false)
-  assert.deepEqual(await objectsOf('r'), [])
+  await rejects(cancel('r'), 'failed-precondition', 'cleanup-manual')
+  const r = await getRequest('r')
+  assert.equal(attachmentLockState(r), 'cancelling')
+  assert.deepEqual(r.cleanupProtectedPaths, ['attachments/r/final/f0.pdf'])
+  assert.deepEqual(r.pendingFinalCleanup, [{ path: 'attachments/r/final/f0.pdf', generation: null, retry: 'manual', reason: 'unrecorded-final' }])
+  assert.equal(await readObject('attachments/r/final/f0.pdf'), 'half-written copy')
+  assert.deepEqual(await objectsOf('r'), ['attachments/r/final/f0.pdf'], '第一層的暫存原檔已清掉，只剩受保護的複本')
 })
 
 test('取消：重試多次仍失敗時每次都累計次數、文件一直保留；沒有物件的需求也能取消', async () => {
@@ -866,10 +877,24 @@ test('編輯並行：兩個編輯各自複製到獨占路徑，一個成功一�
   assert.equal((await finalObjects('e')).length, 1, '只剩贏家的複本，輸家獨占的複本已清掉')
 })
 
-test('取消與完成並行時複本不外洩：完成寫出獨占複本後被取消 → 取消清掉資料夾(含複本)，需求與檔案都不留', async () => {
+test('取消與完成並行時複本不外洩、也不被取消誤刪：完成寫出獨占複本後被取消 → 取消沒有對該複本送出任何刪除，由完成用自己記錄的 generation 清掉；需求最後能取消乾淨', async () => {
   await putRequest('r', { pendingAttachments: 1 })
   await upload('r', 1)
-  await rejects(complete('r', declare('r', 1), PLANNER, { hooks: { afterCopy: () => cancel('r') } }), 'not-found')
+  const { s, calls } = spied(storage)
+  let generation
+  const hooks = {
+    afterCopy: async () => {
+      const p = (await finalObjects('r'))[0]
+      generation = (await storage.stat(p)).generation
+      await cancel('r', PLANNER, undefined, s).catch((e) => { assert.equal(e.details.code, 'cleanup-manual') })
+      assert.ok(!calls.remove.some((c) => c.path === p), '取消沒有對這個複本送出刪除')
+    },
+  }
+  await rejects(completeRequestAttachmentsCore(db, s, PLANNER, { requestId: 'r', attachments: declare('r', 1) }, { hooks }), 'failed-precondition', 'cancelled')
+  const finalRemoves = calls.remove.filter((c) => c.path.includes('/final/'))
+  assert.equal(finalRemoves.length, 1)
+  assert.equal(finalRemoves[0].opts.ifGenerationMatch, generation, '完成清自己的複本，帶的是自己記錄的 generation')
+  await cancel('r')
   assert.equal(await exists('r'), false)
   assert.deepEqual(await objectsOf('r'), [])
 })
@@ -1115,4 +1140,209 @@ test('轉接器 remove：明確要求 ifGenerationMatch 卻沒有值 → 拒絕�
   const a = createStorageAdapter(() => ({ name: 'b', file: (name) => ({ name, delete: async (o) => { calls.push({ name, o }) } }) }))
   for (const bad of [undefined, null, '', 0]) await assert.rejects(a.remove('attachments/r/final/x.pdf', { ifGenerationMatch: bad }), /拒絕無條件刪除/)
   assert.deepEqual(calls, [])
+})
+
+// ── 整個資料夾的清理(取消、需求被刪除、結案後清理)不能繞過 final/ 的保護 ──────────────────────────────
+// 原則：第一層(客戶端能寫的原檔、舊附件)照路徑刪；final/ 只刪「有可信 generation(複製回應記在 Firestore 的版本)」的，而且帶 generation 前置條件。
+// 沒有可信版本、版本對不上、manual 記錄、沒有任何記錄的 final/ 物件一律保留。
+// 驗證層級：Storage Emulator 不執行 generation 前置條件，所以「對不上」用 strictStorage(會執行前置條件的轉接包裝)模擬，
+// 並用 spied 記錄每一次 remove(有沒有帶 ifGenerationMatch)；「既有複本沒被動到」用 Firestore 的 attachments[].url 實際對 Storage Emulator 下載。
+const deletedEvent = (id, data) => ({ params: { id }, data: data === undefined ? undefined : { data: () => data } })
+const finalRemoves = (calls) => calls.remove.filter((c) => c.path.includes('/final/'))
+const P = (id, n, base = 'x.pdf') => `attachments/${id}/final/${String(n).repeat(12)}-0-${base}`
+async function completedRequest(id, n = 2) {
+  await putRequest(id, { pendingAttachments: n })
+  await upload(id, n)
+  await complete(id, declare(id, n))
+  return getRequest(id)
+}
+const putFinal = async (path, body) => { await putObject(path, body); return (await storage.stat(path)).generation }
+const setPending = (id, list) => db.collection('requests').doc(id).update({ pendingFinalCleanup: list })
+
+test('取消：auto 待清理記錄(有可信 generation)的複本 → 帶該 generation 前置條件刪除；需求取消成功', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  const gen = await putFinal(P('r', 1), 'orphan copy')
+  await setPending('r', [{ path: P('r', 1), generation: gen, retry: 'auto', reason: 'commit-unconfirmed' }])
+  const { s, calls } = spied(strictStorage)
+  await cancel('r', PLANNER, undefined, s)
+  assert.equal(await exists('r'), false)
+  assert.deepEqual(await objectsOf('r'), [])
+  const rem = finalRemoves(calls)
+  assert.equal(rem.length, 1)
+  assert.equal(rem[0].opts.ifGenerationMatch, gen)
+})
+
+test('取消：auto 記錄的複本被換成別的版本(generation 對不上) → 不刪，改記為 manual(generation-mismatch)，需求保留、不回報已取消', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  const gen = await putFinal(P('r', 1), 'recorded version')
+  await setPending('r', [{ path: P('r', 1), generation: gen, retry: 'auto', reason: 'delete-failed' }])
+  await putObject(P('r', 1), 'someone replaced it')
+  const { s, calls } = spied(strictStorage)
+  await rejects(cancel('r', PLANNER, undefined, s), 'failed-precondition', 'cleanup-manual')
+  assert.equal(await readObject(P('r', 1)), 'someone replaced it')
+  assert.ok(calls.remove.every((c) => !c.path.includes('/final/') || c.opts?.ifGenerationMatch), '沒有對 final/ 送出無條件刪除')
+  const r = await getRequest('r')
+  assert.deepEqual(r.pendingFinalCleanup, [{ path: P('r', 1), generation: gen, retry: 'manual', reason: 'generation-mismatch' }])
+  assert.deepEqual(r.cleanupProtectedPaths, [P('r', 1)])
+  assert.equal(attachmentLockState(r), 'cancelling')
+})
+
+test('取消：manual 記錄(複製被拒/結果不明/沒有 generation)的複本 → 重試多少次都不刪；人工處理(物件已不在)之後再取消才成功', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  await putFinal(P('r', 2, 'y.pdf'), 'unknown-outcome copy')
+  await setPending('r', [{ path: P('r', 2, 'y.pdf'), generation: null, retry: 'manual', reason: 'copy-outcome-unknown' }])
+  const { s, calls } = spied(strictStorage)
+  await rejects(cancel('r', PLANNER, undefined, s), 'failed-precondition', 'cleanup-manual')
+  await rejects(cancel('r', PLANNER, undefined, s), 'failed-precondition', 'cleanup-manual')
+  assert.deepEqual(finalRemoves(calls), [], '兩次取消都沒有對受保護的複本送出任何刪除')
+  assert.equal(await readObject(P('r', 2, 'y.pdf')), 'unknown-outcome copy')
+  const r = await getRequest('r')
+  assert.equal(r.cleanupAttempts, 2)
+  assert.equal(r.pendingFinalCleanup.length, 1)
+  // 工程人員確認這是孤兒之後，在主控台刪掉該物件(這裡用轉接器直接刪)；再取消一次：物件已不在的待查記錄自動移除
+  await storage.remove(P('r', 2, 'y.pdf'))
+  await cancel('r')
+  assert.equal(await exists('r'), false)
+  assert.deepEqual(await objectsOf('r'), [])
+})
+
+test('取消與記錄交錯：清理檢查通過後、刪除需求前，另一個失敗中的操作剛記下待清理複本 → 不刪需求，記錄與保護不會消失', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  const late = P('r', 3, 'late.pdf')
+  const hooks = {
+    beforeDelete: async () => {
+      await putObject(late, 'copy recorded by a failing complete')
+      await setPending('r', [{ path: late, generation: null, retry: 'manual', reason: 'copy-outcome-unknown' }])
+    },
+  }
+  await rejects(cancel('r', PLANNER, { hooks }), 'failed-precondition', 'cleanup-manual')
+  assert.equal(await exists('r'), true)
+  assert.deepEqual((await getRequest('r')).pendingFinalCleanup.map((e) => e.path), [late])
+  assert.equal(await readObject(late), 'copy recorded by a failing complete')
+})
+
+test('取消後「完成」重試不會誤報成功：需求卡在需人工確認時，完成回 cancelled、沒有任何附件被引用', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  await putObject(P('r', 1), 'protected')
+  await rejects(cancel('r'), 'failed-precondition', 'cleanup-manual')
+  await rejects(complete('r', declare('r', 1)), 'failed-precondition')
+  const r = await getRequest('r')
+  assert.deepEqual(r.attachments, [])
+  assert.equal(attachmentLockState(r), 'cancelling')
+})
+
+// ── cleanupOnDelete：需求文件被刪除之後的清理(測試直接呼叫觸發器的 handler；另有一項用 cleanupOnDelete.run 走真正的觸發器包裝) ──
+test('cleanupOnDelete：正常刪除已完成的需求 → 第一層檔案照路徑刪，final/ 複本只刪有 generation 的、一律帶該 generation 前置條件；別筆需求不動；觸發器重跑安全', async () => {
+  const snapshot = await completedRequest('r', 2)
+  await putObject('attachments/r/leftover.pdf', 'legacy leftover')
+  await completedRequest('o', 1)
+  await db.collection('requests').doc('r').delete()
+  const { s, calls } = spied(strictStorage)
+  const res = await handleCleanupOnDelete(deletedEvent('r', snapshot), { storage: s })
+  assert.deepEqual(res.kept, [])
+  assert.deepEqual(await objectsOf('r'), [])
+  const rem = finalRemoves(calls)
+  assert.equal(rem.length, 2)
+  assert.deepEqual(rem.map((c) => [c.path, c.opts.ifGenerationMatch]).sort(), snapshot.attachments.map((a) => [a.storagePath, a.generation]).sort())
+  await assertDownloads('o', ['content-0']) // 別筆需求的複本連結照常能下載
+  // 觸發器重跑：沒有東西可刪，不送任何刪除
+  const again = spied(strictStorage)
+  const res2 = await handleCleanupOnDelete(deletedEvent('r', snapshot), { storage: again.s })
+  assert.deepEqual(again.calls.remove, [])
+  assert.deepEqual(res2.kept, [])
+})
+
+test('cleanupOnDelete：沒有可信版本的 final/ 物件(附件沒記 generation、沒有任何記錄、manual 記錄)一律保留，只清第一層；沒有對 final/ 送出任何刪除', async () => {
+  await putObject('attachments/r/old-legacy.pdf', 'legacy')
+  await putFinal(P('r', 1), 'referenced but no generation recorded')
+  await putFinal(P('r', 2), 'no record at all')
+  const manualGen = await putFinal(P('r', 3), 'manual record')
+  const data = {
+    attachments: [{ name: 'a', url: 'u', size: 1, storagePath: P('r', 1) }],
+    pendingFinalCleanup: [{ path: P('r', 3), generation: manualGen, retry: 'manual', reason: 'copy-outcome-unknown' }],
+  }
+  const { s, calls } = spied(strictStorage)
+  const res = await handleCleanupOnDelete(deletedEvent('r', data), { storage: s })
+  assert.deepEqual(finalRemoves(calls), [])
+  assert.deepEqual((await objectsOf('r')).sort(), [P('r', 1), P('r', 2), P('r', 3)].sort(), '只剩受保護的 final/，第一層的檔案已清掉')
+  assert.deepEqual(res.kept.map((k) => [k.path, k.reason]).sort(), [P('r', 1), P('r', 2), P('r', 3)].map((p) => [p, 'no-trusted-generation']).sort())
+  assert.equal(await readObject(P('r', 2)), 'no record at all')
+})
+
+test('cleanupOnDelete：目標已被換成另一個版本(generation 對不上) → 不刪；同一筆的其他複本照常清掉；沒有 final/ 的無條件刪除', async () => {
+  const snapshot = await completedRequest('r', 2)
+  const [a0, a1] = snapshot.attachments
+  await putObject(a0.storagePath, 'a different version now')
+  const { s, calls } = spied(strictStorage)
+  const res = await handleCleanupOnDelete(deletedEvent('r', snapshot), { storage: s })
+  assert.deepEqual(res.kept.map((k) => [k.path, k.reason, k.source]), [[a0.storagePath, 'generation-mismatch', 'attachment']])
+  assert.equal(await readObject(a0.storagePath), 'a different version now')
+  assert.ok(!(await objectsOf('r')).includes(a1.storagePath))
+  assert.ok(finalRemoves(calls).every((c) => c.opts?.ifGenerationMatch))
+})
+
+test('cleanupOnDelete：auto 待清理記錄(有 generation)的複本照 generation 刪；event.data 讀不到時只清第一層、final/ 全部保留', async () => {
+  const gen = await putFinal(P('r', 1), 'auto-recorded copy')
+  await putFinal(P('r', 2), 'someone else copy')
+  await putObject('attachments/r/f0.pdf', 'draft')
+  const { s, calls } = spied(strictStorage)
+  await handleCleanupOnDelete(deletedEvent('r', { pendingFinalCleanup: [{ path: P('r', 1), generation: gen, retry: 'auto', reason: 'commit-unconfirmed' }] }), { storage: s })
+  assert.deepEqual(finalRemoves(calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[P('r', 1), gen]])
+  assert.deepEqual(await objectsOf('r'), [P('r', 2)])
+  const none = spied(strictStorage)
+  await putObject('attachments/r/f1.pdf', 'draft2')
+  await handleCleanupOnDelete(deletedEvent('r', undefined), { storage: none.s })
+  assert.deepEqual(finalRemoves(none.calls), [])
+  assert.deepEqual(await objectsOf('r'), [P('r', 2)])
+})
+
+test('cleanupOnDelete 觸發器本身(cleanupOnDelete.run)呼叫的是同一個核心：受保護的 final/ 複本沒被整個前綴刪掉，被引用且有 generation 的複本被清掉', async () => {
+  assert.equal(typeof cleanupOnDelete.run, 'function')
+  const snapshot = await completedRequest('r', 1)
+  await putFinal(P('r', 9, 'protected.pdf'), 'manual-confirmation copy')
+  await db.collection('requests').doc('r').delete()
+  await cleanupOnDelete.run(deletedEvent('r', snapshot))
+  assert.deepEqual(await objectsOf('r'), [P('r', 9, 'protected.pdf')])
+  assert.equal(await readObject(P('r', 9, 'protected.pdf')), 'manual-confirmation copy')
+})
+
+// ── cleanupOldAttachments：結案超過 30 天的附件清理 ──────────────────────────────────────────
+const completeLongAgo = (id) => db.collection('requests').doc(id).update({ status: 'completed', completedAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000) })
+
+test('結案附件清理：只刪有 generation 的複本(帶前置條件)與第一層檔案；未被認領的 final/ 保留並記為 manual；附件清單清空', async () => {
+  await completedRequest('r', 2)
+  await putObject('attachments/r/old-leftover.pdf', 'leftover')
+  const foreign = P('r', 7, 'foreign.pdf')
+  await putFinal(foreign, 'unclaimed copy')
+  await completeLongAgo('r')
+  const before = (await getRequest('r')).attachments
+  const { s, calls } = spied(strictStorage)
+  const out = await runCleanupOldAttachments({ firestoreDb: db, storage: s })
+  assert.equal(out.cleaned, 1)
+  const rem = finalRemoves(calls)
+  assert.deepEqual(rem.map((c) => [c.path, c.opts.ifGenerationMatch]).sort(), before.map((a) => [a.storagePath, a.generation]).sort())
+  assert.deepEqual(await objectsOf('r'), [foreign], '只剩沒有可信版本的 final/')
+  const r = await getRequest('r')
+  assert.deepEqual(r.attachments, [])
+  assert.ok(r.attachmentsPurgedAt)
+  assert.deepEqual(r.pendingFinalCleanup, [{ path: foreign, generation: null, retry: 'manual', reason: 'unrecorded-final' }])
+})
+
+test('結案附件清理：已發布的複本版本對不上 → 不刪、不清空附件清單；Firestore 的連結仍可下載，內容、token、generation 不變；下次(版本恢復一致後)才清', async () => {
+  const snapshot = await completedRequest('r', 1)
+  await completeLongAgo('r')
+  const att = snapshot.attachments[0]
+  const mismatch = { ...strictStorage, remove: async (p, o) => { if (p === att.storagePath) throw err412(); return strictStorage.remove(p, o) } }
+  const out = await runCleanupOldAttachments({ firestoreDb: db, storage: mismatch })
+  assert.equal(out.cleaned, 0)
+  const r = await getRequest('r')
+  assert.equal(r.attachments.length, 1, '附件清單保留(唯一的指標不能消失)')
+  assert.equal(r.attachmentsPurgedAt, undefined)
+  assert.deepEqual(r.pendingFinalCleanup, [{ path: att.storagePath, generation: att.generation, retry: 'manual', reason: 'generation-mismatch' }])
+  await assertDownloads('r', ['content-0'])
 })

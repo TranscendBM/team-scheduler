@@ -226,7 +226,12 @@ export default function RequestNewPage() {
       setUploadMsg('')
       return
     }
-    setError('送出失敗：' + friendlyError(result.error))
+    // 取消沒有清乾淨：明確顯示「清理未完成」(不是已取消)，需求保留，下一次送出會先處理它而不是另建一筆
+    if (result.cleanupIncomplete) {
+      setError('送出失敗：' + friendlyError(result.error) + '　清理未完成：' + describeUploadError(result.cancelError))
+    } else {
+      setError('送出失敗：' + friendlyError(result.error))
+    }
     setSaving(false)
     setUploadMsg('')
   }

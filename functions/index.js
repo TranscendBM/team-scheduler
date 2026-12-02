@@ -8,7 +8,7 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getStorage } from 'firebase-admin/storage'
 import { createMailer } from './mailer.cjs'
-import { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter } from './requestUploads.js'
+import { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter, purgeDeletedRequestFiles, purgeCompletedRequestFiles } from './requestUploads.js'
 import {
   isValidDateString, normalizeDesignerList, normalizeCcList, designerEligibility,
   attachmentsReady, isDelegatedAt, findConflicts, MAX_TEXT_LENGTH,
@@ -1018,42 +1018,60 @@ export const notifyOnReject = onDocumentUpdated(
   }
 )
 
-// 需求文件被刪除時,同步刪除該需求的所有附件檔案
+// 需求文件被刪除時，清理該需求的附件檔案。**不再用整個 attachments/{id}/ 前綴刪除**：那會連「複製被拒、結果不明、沒有可信版本」而被保留、
+// 等人工確認的 final/ 複本一起刪掉。改走 requestUploads.js 的 purgeDeletedRequestFiles(共用核心，測試直接呼叫這個 handler)：
+//   - 第一層的暫存原檔、舊需求的附件(客戶端能寫的位置)：照路徑刪；
+//   - final/ 的複本：只刪「刪除前的文件快照(event.data)裡有可信 generation」的(附件的 generation，或 auto 待清理記錄)，帶 generation 前置條件；
+//     沒有可信版本、版本已被換掉、manual 記錄、路徑不認得的一律保留並寫 log(文件已經不在，沒有地方可以記錄)。
+// 可重跑：物件已不在視為完成；event.data 讀不到時只清第一層。
+export async function handleCleanupOnDelete(event, { storage = uploadStorage } = {}) {
+  const id = event.params.id
+  try {
+    const data = typeof event.data?.data === 'function' ? event.data.data() : null
+    const res = await purgeDeletedRequestFiles(storage, id, data)
+    if (res.failed.length > 0) logger.error('刪除附件失敗(暫時性，物件仍在)', { id, paths: res.failed })
+    if (res.kept.length > 0) logger.warn('附件資料夾裡有受保護、沒有刪除的物件，需人工確認(沒有可信的 generation 或版本已被換掉)', { id, kept: res.kept })
+    logger.info('已清理附件資料夾(只刪有明確依據的物件)', { id, deleted: res.deleted.length, kept: res.kept.length, failed: res.failed.length })
+    return res
+  } catch (e) {
+    logger.error('刪除附件失敗', { id, e: e.message })
+    return null
+  }
+}
 export const cleanupOnDelete = onDocumentDeleted(
   { document: 'requests/{id}', region: 'asia-east1' },
-  async (event) => {
-    const id = event.params.id
-    try {
-      await bucket().deleteFiles({ prefix: `attachments/${id}/` })
-      logger.info('已刪除附件資料夾', { id })
-    } catch (e) {
-      logger.error('刪除附件失敗', { id, e: e.message })
-    }
-  }
+  (event) => handleCleanupOnDelete(event)
 )
 
-// 每天 03:00(台灣時間)清理「結案超過 30 天」的需求附件(需求紀錄保留,只刪檔案)
+// 每天 03:00(台灣時間)清理「結案超過 30 天」的需求附件(需求紀錄保留,只刪檔案)。同樣不用前綴刪除(purgeCompletedRequestFiles)：
+// 只刪有可信 generation 的 final/ 複本與第一層檔案；有暫時性失敗、或已發布的複本版本對不上而保留時，不清空 attachments(唯一的指標不能消失)。
+export async function runCleanupOldAttachments({ firestoreDb = db, storage = uploadStorage, now = Date.now() } = {}) {
+  const cutoff = new Date(now - 30 * 24 * 60 * 60 * 1000)
+  const snap = await firestoreDb.collection('requests').where('completedAt', '<=', cutoff).get()
+  let cleaned = 0
+  for (const d of snap.docs) {
+    const x = d.data()
+    if (x.status !== 'completed') continue
+    if (!x.attachments || x.attachments.length === 0) continue
+    try {
+      const r = await purgeCompletedRequestFiles(firestoreDb, storage, d.id, x)
+      if (!r.purged) {
+        logger.warn('結案附件沒有清乾淨，保留附件清單，需人工確認或下次重試', { id: d.id, failed: r.failed, kept: r.kept })
+        continue
+      }
+      await d.ref.update({ attachments: [], attachmentsPurgedAt: new Date() })
+      cleaned++
+      logger.info('已清理結案附件', { id: d.id, projectName: x.projectName, kept: r.kept.length })
+    } catch (e) {
+      logger.error('清理附件失敗', { id: d.id, e: e.message })
+    }
+  }
+  logger.info(`附件清理完成:${cleaned} 筆`)
+  return { cleaned }
+}
 export const cleanupOldAttachments = onSchedule(
   { schedule: '0 3 * * *', timeZone: 'Asia/Taipei', region: 'asia-east1' },
-  async () => {
-    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-    const snap = await db.collection('requests').where('completedAt', '<=', cutoff).get()
-    let cleaned = 0
-    for (const d of snap.docs) {
-      const x = d.data()
-      if (x.status !== 'completed') continue
-      if (!x.attachments || x.attachments.length === 0) continue
-      try {
-        await bucket().deleteFiles({ prefix: `attachments/${d.id}/` })
-        await d.ref.update({ attachments: [], attachmentsPurgedAt: new Date() })
-        cleaned++
-        logger.info('已清理結案附件', { id: d.id, projectName: x.projectName })
-      } catch (e) {
-        logger.error('清理附件失敗', { id: d.id, e: e.message })
-      }
-    }
-    logger.info(`附件清理完成:${cleaned} 筆`)
-  }
+  () => runCleanupOldAttachments()
 )
 
 // ── 休假預排：休假前一週提醒主管 ──────────────────────────────────

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   createUploadTracker, uploadAttachments, attachmentFolder, submitNewRequest, resolveUnfinished, safeStorageFileName,
-  pendingUploadState, STALE_UPLOAD_MS, describeUploadError,
+  pendingUploadState, STALE_UPLOAD_MS, describeUploadError, cleanupNeedsManual,
 } from '../../src/utils/requestUpload'
 
 const file = (name, size = 10) => ({ name, size })
@@ -275,6 +275,36 @@ describe('submitNewRequest', () => {
     expect(r.leftover.storagePaths[0]).toMatch(/^attachments\/req1\//)
   })
 
+  it('取消回 cleanup-manual(有檔案複本需人工確認)：不是已取消、不呼叫 confirm、不建立另一筆；回傳 leftover 並明確標示「清理未完成」', async () => {
+    const b = fakeBackend({ completeError: callableError('failed-precondition', 'object-changed'), cancelError: callableError('failed-precondition', 'cleanup-manual') })
+    const r = await submitNewRequest(b.args([file('a.pdf'), file('b.pdf')]))
+    expect(r.ok).toBe(false)
+    expect(r.leftover).toEqual({ id: 'req1', storagePaths: expect.any(Array) })
+    expect(r.cleanupIncomplete).toBe(true)
+    expect(r.cleanupManual).toBe(true)
+    expect(r.cancelError.details.code).toBe('cleanup-manual')
+    expect(r.unresolvedRequestId).toBeUndefined()
+    expect(b.log).not.toContain('confirm')
+    expect(b.docs.size).toBe(1) // 需求保留，沒有另一筆
+    expect(b.docs.get('req1').pendingAttachments).toBe(2)
+  })
+
+  it('取消回 cleanup-incomplete(暫時性)：標示清理未完成但不是需人工確認', async () => {
+    const b = fakeBackend({ failUrlAt: 0, cancelError: callableError('internal', 'cleanup-incomplete') })
+    const r = await submitNewRequest(b.args([file('a.pdf')]))
+    expect(r.cleanupIncomplete).toBe(true)
+    expect(r.cleanupManual).toBeUndefined()
+    expect(r.leftover.id).toBe('req1')
+  })
+
+  it('取消成功時沒有 cleanupIncomplete 旗標', async () => {
+    const b = fakeBackend({ failUrlAt: 0 })
+    const r = await submitNewRequest(b.args([file('a.pdf')]))
+    expect(r.ok).toBe(false)
+    expect(r.leftover).toBe(null)
+    expect(r.cleanupIncomplete).toBeUndefined()
+  })
+
   it('建立需求就失敗：沒有東西需要取消', async () => {
     const b = fakeBackend({ failCreate: true })
     const r = await submitNewRequest(b.args([file('a.pdf')]))
@@ -324,6 +354,13 @@ describe('resolveUnfinished — 處理上一次留下的未完成提交', () => 
     expect(r.state).toBe('unconfirmed')
     expect(called).toBe(false)
   })
+  it('取消回 cleanup-manual → manual(不是 cancelled、不是 failed、不呼叫 confirm)', async () => {
+    let called = false
+    const r = await resolveUnfinished({ id: 'r', storagePaths: PATHS, cancel: bad('failed-precondition', 'cleanup-manual'), confirm: async () => { called = true } })
+    expect(r.state).toBe('manual')
+    expect(r.error.details.code).toBe('cleanup-manual')
+    expect(called).toBe(false)
+  })
   it('其他錯誤(permission-denied、逾時、清理中斷)一律是 failed，不當成功、不呼叫 confirm', async () => {
     let called = false
     for (const e of [bad('permission-denied', 'x'), bad('internal', 'cleanup-incomplete'), async () => { throw Object.assign(new Error('t'), { code: 'functions/deadline-exceeded' }) }, bad('failed-precondition', 'invalid-flag')]) {
@@ -340,11 +377,21 @@ describe('resolveUnfinished — 處理上一次留下的未完成提交', () => 
   })
 })
 
+describe('cleanupNeedsManual', () => {
+  it('後端記了 cleanupProtectedPaths 才算需人工確認', () => {
+    expect(cleanupNeedsManual({ cleanupProtectedPaths: ['attachments/r/final/x.pdf'] })).toBe(true)
+    expect(cleanupNeedsManual({ cleanupProtectedPaths: [] })).toBe(false)
+    expect(cleanupNeedsManual({ cleanupFailedPaths: ['attachments/r/a.pdf'] })).toBe(false)
+    expect(cleanupNeedsManual(null)).toBe(false)
+  })
+})
+
 describe('describeUploadError', () => {
   it('依後端回報的 details.code 給出使用者看得懂的訊息', () => {
     const e = (code) => ({ details: { code }, message: 'raw' })
     expect(describeUploadError(e('already-completed'))).toMatch(/已經上傳完成/)
     expect(describeUploadError(e('cleanup-incomplete'))).toMatch(/再按一次/)
+    expect(describeUploadError(e('cleanup-manual'))).toMatch(/清理未完成.*人工確認.*沒有取消/)
     expect(describeUploadError(e('cancelled'))).toMatch(/已經被取消/)
     expect(describeUploadError(e('not-pending'))).toMatch(/已經被審核/)
     expect(describeUploadError(e('attachments-changed'))).toMatch(/另一個視窗/)

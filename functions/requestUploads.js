@@ -25,7 +25,12 @@
 // 刪除一律帶記錄的 generation 做前置條件，沒有 generation 就不送刪除(不用 stat 查到的目前版本補、不退回無條件刪除)。
 // 複製被拒(412)、結果不明、沒有 generation、版本對不上 → 保留物件，記在文件的 pendingFinalCleanup 並標明原因：
 //   retry:'auto'(有 generation，只是還沒能刪)由下一次成功的編輯/完成再試；retry:'manual'(需人工確認)自動清理絕不碰。
-// 已知限制：取消生效「之後」才寫進 attachments/{requestId}/ 的檔案(舊分頁還在傳)可能殘留；需求被刪除時 cleanupOnDelete 還會再清一次。
+// ── 整個資料夾的清理絕不用前綴刪除 ──────────────────────────────────────────────
+// 取消、需求被刪除(cleanupOnDelete)、結案後清理(cleanupOldAttachments)都走 clearRequestObjects：第一層的暫存原檔照路徑刪；
+// final/ 的複本只刪「有可信 generation(複製回應記錄的版本)」的，而且帶 generation 前置條件；沒有可信版本、版本對不上、manual、路徑不認得的一律保留，
+// 沒有清理記錄也不例外。取消遇到保留的複本時，需求保留並回報 cleanup-manual(不回報已取消、不刪需求)，記錄留在 pendingFinalCleanup 與 cleanupProtectedPaths。
+// 已知限制：取消生效「之後」才寫進 attachments/{requestId}/ 第一層的檔案(舊分頁還在傳)可能殘留；需求文件被刪除之後，
+// cleanupOnDelete 會再清一次第一層，但 final/ 底下沒有可信版本的物件不會被刪(人工處理方式見 docs/request-flow-rollout.md)。
 import { randomUUID } from 'node:crypto'
 import { HttpsError } from 'firebase-functions/v2/https'
 import { FieldValue } from 'firebase-admin/firestore'
@@ -483,17 +488,114 @@ export async function confirmRequestSubmissionCore(firestoreDb, callerEmail, dat
   })
 }
 
+// ── 整個資料夾的清理(取消、需求刪除、結案後清理共用)：絕不用前綴刪除 ────────────────────────────
+// attachments/{id}/ 底下有兩種東西，處理方式完全不同：
+//   - 第一層(attachments/{id}/{檔名})：客戶端上傳的暫存原檔、舊需求的附件。客戶端本來就能寫、能刪，沒有「歸屬」可言，照路徑刪除。
+//   - final/ 底下的複本：只有後端寫得進去。**只有能證明是本次流程建立的、有可信 generation 的複本才刪，而且一律帶 generation 前置條件**：
+//       可信的 generation = 後端在複製回應裡取得、記在 Firestore 的版本(attachments[].generation，或 pendingFinalCleanup 的 auto 記錄)；
+//       list 或 stat 查到的「目前版本」不能當歸屬證明(它可能是別人換上去的，也可能是 412 時佔住路徑的別人的物件)。
+//     沒有可信 generation、記錄是 manual、版本對不上、路徑不認得 → 一律保留，不管有沒有清理記錄。沒有記錄不代表可以刪。
+const isTopLevelObject = (requestId, path) => { const p = String(path).split('/'); return p.length === 3 && p[0] === 'attachments' && p[1] === requestId && p[2] !== '' }
+const isTrustedGeneration = (g) => typeof g === 'string' && /^[0-9]+$/.test(g)
+
+// 可信的 final/ 版本：路徑 → { generation, source }。includeReferenced：已發布的附件(attachments[])也算(需求被刪除、結案後清理才用；取消時附件一定是空的)。
+function trustedFinals(requestId, data, { includeReferenced }) {
+  const m = new Map()
+  if (includeReferenced) {
+    for (const a of Array.isArray(data?.attachments) ? data.attachments : []) {
+      if (a && isFinalPath(requestId, a.storagePath) && isTrustedGeneration(a.generation)) m.set(a.storagePath, { generation: a.generation, source: 'attachment' })
+    }
+  }
+  for (const e of Array.isArray(data?.pendingFinalCleanup) ? data.pendingFinalCleanup : []) {
+    if (e && e.retry === 'auto' && isFinalPath(requestId, e.path) && isTrustedGeneration(e.generation) && !m.has(e.path)) m.set(e.path, { generation: e.generation, source: 'pending' })
+  }
+  return m
+}
+
+// 清理這筆需求資料夾裡「有明確依據」的物件。data = 需求文件(或刪除前的快照)。
+// → { listed, deleted, failed(暫時性失敗，可重試), kept[{ path, reason, source? }] }(kept = 保留，需人工確認)
+export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false } = {}) {
+  const listed = (await storage.list(attachmentFolder(requestId))).map((o) => o.path)
+  const evidence = trustedFinals(requestId, data, { includeReferenced })
+  const res = { listed, deleted: [], failed: [], kept: [] }
+  for (const path of listed) {
+    if (isTopLevelObject(requestId, path)) {
+      try { await storage.remove(path); res.deleted.push(path) } catch { res.failed.push(path) }
+    } else if (isFinalPath(requestId, path)) {
+      const ev = evidence.get(path)
+      if (!ev) { res.kept.push({ path, reason: 'no-trusted-generation' }); continue }
+      try {
+        await removeExact(storage, path, ev.generation)
+        res.deleted.push(path)
+      } catch (e) {
+        if (isPreconditionFailed(e)) res.kept.push({ path, reason: 'generation-mismatch', source: ev.source, generation: ev.generation })
+        else res.failed.push(path)
+      }
+    } else {
+      res.kept.push({ path, reason: 'unrecognized-path' })
+    }
+  }
+  return res
+}
+
+// 清理之後，把結果對回文件的 pendingFinalCleanup(交易，以文件現在的內容為準，不會蓋掉別的操作剛記下的紀錄)：
+//   - 已刪掉的、或快照裡有記錄但物件已經不在的 → 移除記錄(沒有東西要保護了)
+//   - 保留下來的 final/ 物件 → 一律記為 manual(沒有記錄的補一筆 unrecorded-final)，讓保護與待查原因不會消失
+async function reconcilePending(firestoreDb, requestId, res, snapshotData) {
+  const reqRef = firestoreDb.collection('requests').doc(requestId)
+  const listed = new Set(res.listed)
+  const deleted = new Set(res.deleted)
+  // 只有「清理開始前就已經記在文件上」而物件又不在列表裡的，才確定是物件已經沒了；清理期間才新記的紀錄不能因為「不在我的列表」就被移除
+  const stale = new Set((Array.isArray(snapshotData?.pendingFinalCleanup) ? snapshotData.pendingFinalCleanup : []).filter((e) => e && !listed.has(e.path)).map((e) => e.path))
+  const keptFinals = new Map(res.kept.filter((k) => isFinalPath(requestId, k.path)).map((k) => [k.path, k]))
+  await firestoreDb.runTransaction(async (tx) => {
+    const snap = await tx.get(reqRef)
+    if (!snap.exists) return
+    const cur = Array.isArray(snap.data().pendingFinalCleanup) ? snap.data().pendingFinalCleanup : []
+    const next = []
+    const seen = new Set()
+    for (const e of cur) {
+      if (!e || typeof e.path !== 'string') continue
+      seen.add(e.path)
+      if (deleted.has(e.path) || stale.has(e.path)) continue
+      const k = keptFinals.get(e.path)
+      next.push(k && e.retry !== 'manual' ? { ...e, retry: 'manual', reason: k.reason } : e)
+    }
+    for (const [path, k] of keptFinals) if (!seen.has(path)) next.push({ path, generation: k.generation ?? null, retry: 'manual', reason: k.reason === 'no-trusted-generation' ? 'unrecorded-final' : k.reason })
+    tx.update(reqRef, { pendingFinalCleanup: next.length > 0 ? next : FieldValue.delete() })
+  })
+}
+
+// 需求文件被刪除之後(cleanupOnDelete)：data = 刪除前的文件快照。只刪有明確依據的物件版本；文件已經不在，所以不寫任何記錄，
+// 保留下來的由呼叫端寫 log(人工處理方式見 docs/request-flow-rollout.md)。可重跑：物件已不在視為完成，版本被換掉就保留。
+export async function purgeDeletedRequestFiles(storage, requestId, data) {
+  return clearRequestObjects(storage, requestId, data ?? {}, { includeReferenced: true })
+}
+
+// 結案後的附件清理(cleanupOldAttachments)：同樣只刪有明確依據的物件版本。有暫時性失敗、或已發布的複本版本對不上(保留)時回報 purged: false，
+// 呼叫端不能把 attachments 清空(否則唯一的指標會消失)；保留的 final/ 物件記為 manual。
+export async function purgeCompletedRequestFiles(firestoreDb, storage, requestId, data) {
+  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true })
+  await reconcilePending(firestoreDb, requestId, res, data)
+  const blocked = res.failed.length > 0 || res.kept.some((k) => k.source === 'attachment')
+  return { ...res, purged: !blocked }
+}
+
 // ── 取消 ───────────────────────────────────────────────────────────────────
 // 提交人或主管。第一階段(交易)：確認擁有者、狀態、附件鎖，取得取消權(只有 'uploading' 需要寫入；'cancelling' 是重試，直接往下)。
-// 第二階段：清理屬於這次上傳的物件(這筆需求的資料夾，含 final/ 底下完成到一半寫出的複本；文件上已經登記的附件一律跳過，不會刪)。
-// 第三階段(交易)：確認清乾淨、狀態仍是待審核且取消中，才刪除需求文件；清不乾淨就保留文件並記錄，讓使用者/主管可以重試。
+// 第二階段：清理這次上傳的物件，暫存原檔與 final/ 複本分開處理(見 clearRequestObjects)：原檔照路徑刪；final/ 只刪「有可信 generation 的 auto 待清理複本」
+//   (帶 generation 前置條件)。取消權已經取得，之後的完成一定被拒，所以 auto 記錄的複本不可能再被發布；其餘 final/ 物件(manual、沒有記錄、版本對不上)一律保留。
+// 第三階段(交易)：確認資料夾乾淨、文件上沒有任何待清理記錄、狀態仍是待審核且取消中，才刪除需求文件。
+//   - 暫時性失敗 → cleanup-incomplete：需求保留為「取消中」，記錄失敗路徑與次數，再取消一次會從中斷處繼續；
+//   - 有保留的 final/ 複本(需人工確認) → cleanup-manual：需求保留、記錄在 cleanupProtectedPaths 與 pendingFinalCleanup，不回報已取消，也不刪需求；
+//     人工確認並處理之後，再取消一次即可(物件已經不在的待清理記錄會自動移除)。
 export async function cancelRequestUploadCore(firestoreDb, storage, callerEmail, data, { hooks } = {}) {
   if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
   const requestId = parseRequestId(data)
   const reqRef = firestoreDb.collection('requests').doc(requestId)
 
   // 第一階段：取得取消權
-  const protectedPaths = await firestoreDb.runTransaction(async (tx) => {
+  await firestoreDb.runTransaction(async (tx) => {
     const user = await readActiveUser(tx, firestoreDb, callerEmail)
     const snap = await tx.get(reqRef)
     if (!snap.exists) throw new HttpsError('not-found', '找不到這筆需求')
@@ -505,34 +607,48 @@ export async function cancelRequestUploadCore(firestoreDb, storage, callerEmail,
     if (state === 'invalid') throw fail('failed-precondition', '這筆需求的附件狀態異常，無法取消', 'invalid-flag')
     if (Array.isArray(cur.attachments) && cur.attachments.length > 0) throw fail('failed-precondition', '這筆需求的附件狀態異常(上傳中卻已有附件)', 'invalid-state')
     if (state === 'uploading') tx.update(reqRef, { cancelRequestedAt: FieldValue.serverTimestamp(), cancelRequestedBy: callerEmail })
-    return pathsOf(cur.attachments)
   })
   await hooks?.afterLock?.()
 
-  // 第二階段：清理這次上傳的物件，之後再列一次確認真的清乾淨
-  const targetsOf = async () => (await storage.list(attachmentFolder(requestId))).map((o) => o.path)
-    .filter((p) => isPathOfRequest(requestId, p) && !protectedPaths.includes(p))
-  const failed = []
-  for (const path of await targetsOf()) {
-    try { await storage.remove(path) } catch { failed.push(path) }
-  }
-  const remaining = await targetsOf()
-  if (failed.length > 0 || remaining.length > 0) {
-    const paths = [...new Set([...failed, ...remaining])]
+  // 第二階段：取得取消權「之後」才讀文件(含待清理記錄)，只清有明確依據的物件
+  const lockedSnap = await reqRef.get()
+  const lockedData = lockedSnap.exists ? lockedSnap.data() : {}
+  const res = await clearRequestObjects(storage, requestId, lockedData)
+  await reconcilePending(firestoreDb, requestId, res, lockedData)
+  await hooks?.afterClear?.()
+
+  // 再列一次確認：第一層還有東西(例如舊分頁剛寫入的)或刪除暫時失敗 → 可重試；final/ 還有物件 → 受保護，需人工確認
+  const relist = (await storage.list(attachmentFolder(requestId))).map((o) => o.path)
+  const failedPaths = [...new Set([...res.failed, ...relist.filter((p) => isTopLevelObject(requestId, p))])]
+  const protectedPaths = relist.filter((p) => !isTopLevelObject(requestId, p) && !res.failed.includes(p))
+  if (failedPaths.length > 0 || protectedPaths.length > 0) {
     await firestoreDb.runTransaction(async (tx) => {
       const snap = await tx.get(reqRef)
-      if (snap.exists) tx.update(reqRef, { cleanupAttempts: FieldValue.increment(1), cleanupLastAttemptAt: FieldValue.serverTimestamp(), cleanupFailedPaths: paths })
+      if (snap.exists) {
+        tx.update(reqRef, {
+          cleanupAttempts: FieldValue.increment(1), cleanupLastAttemptAt: FieldValue.serverTimestamp(),
+          cleanupFailedPaths: failedPaths.length > 0 ? failedPaths : FieldValue.delete(),
+          cleanupProtectedPaths: protectedPaths.length > 0 ? protectedPaths : FieldValue.delete(),
+        })
+      }
     })
-    throw fail('internal', '附件檔案清理未完成，需求先保留，請稍後再按一次取消', 'cleanup-incomplete', { paths })
+    if (protectedPaths.length > 0) {
+      throw fail('failed-precondition', '附件清理未完成：有檔案複本需要人工確認，需求先保留，沒有取消也沒有刪除任何複本', 'cleanup-manual', { paths: protectedPaths })
+    }
+    throw fail('internal', '附件檔案清理未完成，需求先保留，請稍後再按一次取消', 'cleanup-incomplete', { paths: failedPaths })
   }
 
-  // 第三階段：刪除需求文件(狀態必須仍是待審核且取消中)
+  // 第三階段：刪除需求文件(狀態必須仍是待審核且取消中，而且文件上不能還有待清理記錄)
+  await hooks?.beforeDelete?.()
   return firestoreDb.runTransaction(async (tx) => {
     const snap = await tx.get(reqRef)
     if (!snap.exists) return { ok: true, deleted: true }
     const cur = snap.data()
     // 不是的話(例如 Rules 被退回舊版期間，舊版畫面核准了這筆鎖住的需求)絕不刪除，保留文件讓人工處理
     if (cur.status !== 'pending' || attachmentLockState(cur) !== 'cancelling') throw fail('failed-precondition', '這筆需求的狀態在清理期間改變了，已停止', 'state-changed')
+    // 清理期間別的操作(失敗中的完成/編輯)剛記下的待清理複本：文件一刪，記錄與保護都會消失，所以不能刪
+    const pending = Array.isArray(cur.pendingFinalCleanup) ? cur.pendingFinalCleanup.filter((e) => e && typeof e.path === 'string') : []
+    if (pending.length > 0) throw fail('failed-precondition', '文件上還有待人工確認的檔案複本，需求先保留', 'cleanup-manual', { paths: pending.map((e) => e.path) })
     tx.delete(reqRef)
     return { ok: true, deleted: true }
   })

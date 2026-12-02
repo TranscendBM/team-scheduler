@@ -21,7 +21,7 @@ const { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore
 const { initializeTestEnvironment, assertSucceeds, assertFails } = await import('@firebase/rules-unit-testing')
 const { doc, setDoc, addDoc, deleteDoc, updateDoc, collection, serverTimestamp, Timestamp } = await import('firebase/firestore')
 const { ref, uploadBytes, getDownloadURL, deleteObject } = await import('firebase/storage')
-const { submitNewRequest, createUploadTracker, uploadAttachments, safeStorageFileName, pendingUploadState, STALE_UPLOAD_MS } = await import('../../src/utils/requestUpload.js')
+const { submitNewRequest, resolveUnfinished, createUploadTracker, uploadAttachments, safeStorageFileName, pendingUploadState, STALE_UPLOAD_MS } = await import('../../src/utils/requestUpload.js')
 
 const adminDb = getFirestore()
 const bucket = () => getStorage().bucket()
@@ -72,7 +72,7 @@ const rejectPayload = (by) => ({ status: 'rejected', reviewedBy: by, reviewedAt:
 const flaky = (failPaths) => ({ ...storage, remove: async (p) => { if (failPaths.length === 0 || failPaths.includes(p)) throw new Error('delete failed'); return storage.remove(p) } })
 
 // 跟 RequestNewPage 一樣的接線；注入失敗：failUrlAt(取第 n 個檔案的下載連結失敗)、failComplete(後端完成失敗)、cancelStorage(取消時用的 Storage 轉接)
-function newRequestArgs(as, list, { failUrlAt = null, failComplete = false, loseResponse = false, afterComplete = null, cancelStorage = storage, onCreated = null } = {}) {
+function newRequestArgs(as, list, { failUrlAt = null, failComplete = false, loseResponse = false, afterComplete = null, cancelStorage = storage, completeStorage = storage, onCreated = null } = {}) {
   const db = ctxAs(as).firestore()
   const clientStorage = ctxAs(as).storage()
   let urls = 0
@@ -96,7 +96,7 @@ function newRequestArgs(as, list, { failUrlAt = null, failComplete = false, lose
     }),
     complete: async (id, uploaded) => {
       if (failComplete) throw new Error('complete failed')
-      await completeRequestAttachmentsCore(adminDb, storage, as, { requestId: id, attachments: uploaded.map(({ name, storagePath }) => ({ name, storagePath })) })
+      await completeRequestAttachmentsCore(adminDb, completeStorage, as, { requestId: id, attachments: uploaded.map(({ name, storagePath }) => ({ name, storagePath })) })
       await afterComplete?.(id)
       if (loseResponse) throw Object.assign(new Error('deadline exceeded'), { code: 'functions/deadline-exceeded' }) // 後端已完成，回應遺失
     },
@@ -358,4 +358,84 @@ test('完成成功 → 回應遺失 → 主管核准 → 重試恢復成功後�
     assert.equal(ok.status, 200)
     assert.equal(ok.bytes.length, 100 + i)
   }
+})
+
+// ── 自動取消不能刪受保護的 final/ 複本：從前端的 submitNewRequest 開始，串到實際的完成與取消後端核心 ─────────────────────
+// Storage Emulator 不會自己回 412、也不會讓複製「結果不明」，所以用可控制結果的 Storage 轉接(第 2 個檔案的複製注入故障)模擬：
+//   412：目的路徑被別人的物件佔住，複製被拒；unknown：複製其實成功了，但回應遺失(網路錯誤)；no-generation：複製成功，回應沒有 generation。
+// 第 1 個檔案的複製是正常的：它由完成這一邊用自己記錄的 generation 清掉。第 2 個檔案的複本(或佔住路徑的物件)必須保留，需求保留且明確標示清理未完成。
+function faultyStorage(kind) {
+  const calls = { remove: [], copy: [] }
+  const s = {
+    ...storage,
+    copy: async (src, dest, o) => {
+      calls.copy.push(dest)
+      if (calls.copy.length !== 2) return storage.copy(src, dest, o)
+      if (kind === '412') { await bucket().file(dest).save('foreign-object-at-dest', { contentType: 'application/pdf' }); throw Object.assign(new Error('412 Precondition Failed'), { code: 412 }) }
+      const res = await storage.copy(src, dest, o)
+      if (kind === 'unknown') throw new Error('socket hang up')
+      return { ...res, generation: null }
+    },
+    remove: async (p, opts) => { calls.remove.push({ path: p, opts }); return storage.remove(p, opts) },
+  }
+  return { s, calls }
+}
+
+for (const [kind, reason] of [['412', 'copy-rejected'], ['unknown', 'copy-outcome-unknown'], ['no-generation', 'copy-generation-missing']]) {
+  test(`自動取消(${kind})：完成時第 2 個複本的複製${kind === '412' ? '回 412' : kind === 'unknown' ? '結果不明' : '沒有 generation'} → 取消不刪受保護的 final/，需求與待人工清理記錄仍在，標示清理未完成；重試不誤報成功、不建立重複需求`, async () => {
+    const { s, calls } = faultyStorage(kind)
+    let id
+    const args = newRequestArgs(SUBMITTER, files(2), { completeStorage: s, cancelStorage: s, onCreated: (x) => { id = x } })
+    const r = await submitNewRequest(args)
+    assert.equal(r.ok, false)
+    assert.equal(r.recovered, undefined)
+    assert.equal(r.cleanupIncomplete, true)
+    assert.equal(r.cleanupManual, true)
+    assert.equal(r.cancelError.details.code, 'cleanup-manual')
+    assert.equal(r.leftover.id, id, '需求保留，前端記住它，不會另建一筆')
+    assert.deepEqual(await allRequestIds(), [id])
+
+    const dest = calls.copy[1]
+    const finals = (await objectsUnder(id)).filter((p) => p.includes('/final/'))
+    assert.deepEqual(finals, [dest], '第 1 個複本由完成用自己記錄的 generation 清掉；第 2 個(受保護)保留')
+    assert.ok(!calls.remove.some((c) => c.path === dest), '完成與取消都沒有對受保護的複本送出刪除')
+    const firstCopyRemoves = calls.remove.filter((c) => c.path.includes('/final/'))
+    assert.equal(firstCopyRemoves.length, 1)
+    assert.ok(firstCopyRemoves[0].opts?.ifGenerationMatch, '被清掉的那個複本有帶 generation 前置條件')
+    if (kind === '412') assert.equal((await bucket().file(dest).download())[0].toString(), 'foreign-object-at-dest', '佔住路徑的別人物件原封不動')
+
+    const d = await adminRead(id)
+    assert.equal(pendingUploadState(d, Date.now()), 'cancelling')
+    assert.deepEqual(d.attachments, [])
+    assert.deepEqual(d.cleanupProtectedPaths, [dest])
+    assert.equal(d.pendingFinalCleanup.length, 1)
+    assert.equal(d.pendingFinalCleanup[0].path, dest)
+    assert.equal(d.pendingFinalCleanup[0].retry, 'manual')
+    assert.equal(d.pendingFinalCleanup[0].reason, reason)
+
+    // 重試(下一次送出前的 resolveUnfinished)：仍然是「需人工確認」，不是已取消、不是已完成，沒有新需求，物件仍在
+    for (let i = 0; i < 2; i++) {
+      const again = await resolveUnfinished({ id, storagePaths: r.leftover.storagePaths, cancel: args.cancel, confirm: args.confirm })
+      assert.equal(again.state, 'manual')
+    }
+    assert.deepEqual(await allRequestIds(), [id])
+    assert.ok((await objectsUnder(id)).includes(dest))
+    assert.ok(!calls.remove.some((c) => c.path === dest))
+    assert.equal((await adminRead(id)).cleanupAttempts, 3)
+    assert.ok(await keepStillThere())
+  })
+}
+
+test('自動取消的受保護複本被人工處理(刪掉該物件)之後，再取消一次成功：需求刪除、資料夾乾淨', async () => {
+  const { s, calls } = faultyStorage('unknown')
+  let id
+  const args = newRequestArgs(SUBMITTER, files(2), { completeStorage: s, cancelStorage: s, onCreated: (x) => { id = x } })
+  const r = await submitNewRequest(args)
+  assert.equal(r.cleanupManual, true)
+  await storage.remove(calls.copy[1]) // 工程人員確認是孤兒後，在主控台刪掉
+  const again = await resolveUnfinished({ id, storagePaths: r.leftover.storagePaths, cancel: args.cancel, confirm: args.confirm })
+  assert.equal(again.state, 'cancelled')
+  assert.equal(await adminRead(id), null)
+  assert.deepEqual(await objectsUnder(id), [])
+  assert.ok(await keepStillThere())
 })

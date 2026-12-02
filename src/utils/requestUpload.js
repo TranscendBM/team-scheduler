@@ -89,6 +89,8 @@ export function safeStorageFileName(name, idx, { now = Date.now(), random = defa
 //   { ok: false, error, leftover }           失敗；leftover = { id, storagePaths } 是取消也失敗(例如清理中斷)而留下的需求，
 //                                            呼叫端要記住，下一次送出前先用 resolveUnfinished 處理，不會產生重複需求
 //   { ok: false, error, unresolvedRequestId } 取消被拒(已完成或已審核)但無法確認是這次提交完成的：不當成功、不重複建立，請使用者到「我的需求」查看
+//   cleanupIncomplete: true                   (與 leftover 一起出現)取消沒有完成清理：暫時性失敗(cleanup-incomplete)可以重試，
+//                                              有檔案複本需人工確認(cleanup-manual，cleanupManual: true)則需求與複本都保留，**不是已取消**，也不會自動建立另一筆
 // 不會把 not-pending、not-found、permission-denied、逾時當成成功：只有 confirm 明確回報 completed 才算。
 export async function submitNewRequest({ fileCount, createRequest, makeTracker, uploadAll, complete, cancel, confirm }) {
   let id = null
@@ -107,8 +109,17 @@ export async function submitNewRequest({ fileCount, createRequest, makeTracker, 
     if (r.state === 'completed') return { ok: true, id, recovered: true }
     if (r.state === 'cancelled' || r.state === 'gone') return { ok: false, error, leftover: null }
     if (r.state === 'unconfirmed') return { ok: false, error, leftover: null, unresolvedRequestId: id, cancelError: r.error }
-    return { ok: false, error, leftover: { id, storagePaths }, cancelError: r.error }
+    const cleanup = cleanupFlags(r.error)
+    return { ok: false, error, leftover: { id, storagePaths }, cancelError: r.error, ...cleanup }
   }
+}
+
+// 取消的錯誤是不是「清理未完成」：cleanup-incomplete(暫時性，可重試)或 cleanup-manual(有檔案複本需人工確認)
+function cleanupFlags(cancelError) {
+  const code = cancelError?.details?.code
+  if (code === 'cleanup-manual') return { cleanupIncomplete: true, cleanupManual: true }
+  if (code === 'cleanup-incomplete') return { cleanupIncomplete: true }
+  return {}
 }
 
 // 處理一筆沒做完的提交(失敗後的收尾，或下一次送出前處理上次留下的)：先請後端取消；取消被拒時用 confirm 確認這次提交是不是其實已經完成。
@@ -117,6 +128,7 @@ export async function submitNewRequest({ fileCount, createRequest, makeTracker, 
 //   'gone'        需求已經不存在(不算成功，也不算還有東西留著)
 //   'unconfirmed' 取消被拒(已完成或已審核)，但無法確認是這次提交完成的
 //   'failed'      取消失敗(清理中斷、網路…)，需求還在，之後可以重試
+//   'manual'      取消沒有完成：有檔案複本需要人工確認(cleanup-manual)，需求與複本都保留，**不是已取消**，重試也不會自己好
 export async function resolveUnfinished({ id, storagePaths, cancel, confirm }) {
   try {
     await cancel(id)
@@ -134,6 +146,7 @@ export async function resolveUnfinished({ id, storagePaths, cancel, confirm }) {
         return { state: 'unconfirmed', error, confirmError }
       }
     }
+    if (code === 'cleanup-manual') return { state: 'manual', error }
     return { state: 'failed', error }
   }
 }
@@ -142,6 +155,7 @@ export async function resolveUnfinished({ id, storagePaths, cancel, confirm }) {
 export function describeUploadError(err) {
   const code = err?.details?.code
   if (code === 'already-completed') return '這筆需求的附件其實已經上傳完成，請重新整理頁面。'
+  if (code === 'cleanup-manual') return '附件清理未完成：有檔案複本需要人工確認。系統已保留這筆需求與檔案，沒有取消、也沒有刪除。請不要重新送出，並通知主管或工程人員處理；處理完成後再按一次取消。'
   if (code === 'cleanup-incomplete') return '附件檔案暫時清不乾淨，需求已先保留在「取消中」。請稍後再按一次，系統會從中斷的地方繼續清理。'
   if (code === 'cancelled') return '這筆需求的上傳已經被取消，無法再完成。'
   if (code === 'not-pending') return '這筆需求已經被審核，不能取消或編輯。'
@@ -163,6 +177,9 @@ export function describeUploadError(err) {
 //   'invalid'    旗標異常(任何操作都不放行)
 // 10 分鐘只是畫面提醒與「顯示取消按鈕」的資格，**不是**上傳已停止的證據：真正阻止後續回填的是後端取消時取得的取消權，
 // 所以就算另一個分頁還在上傳，取消也不會留下指向已刪檔案的需求(那個分頁的回填會被拒)。
+// 取消卡在「有檔案複本需人工確認」：後端記在 cleanupProtectedPaths，畫面要明確顯示「清理未完成」
+export const cleanupNeedsManual = (request) => Array.isArray(request?.cleanupProtectedPaths) && request.cleanupProtectedPaths.length > 0
+
 export const STALE_UPLOAD_MS = 10 * 60 * 1000
 export function pendingUploadState(request, nowMs) {
   const state = attachmentLockState(request)
