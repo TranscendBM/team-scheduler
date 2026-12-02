@@ -29,6 +29,8 @@
 // 取消、需求被刪除(cleanupOnDelete)、結案後清理(cleanupOldAttachments)都走 clearRequestObjects：第一層的暫存原檔照路徑刪；
 // final/ 的複本只刪「有可信 generation(複製回應記錄的版本)」的，而且帶 generation 前置條件；沒有可信版本、版本對不上、manual、路徑不認得的一律保留，
 // 沒有清理記錄也不例外。取消遇到保留的複本時，需求保留並回報 cleanup-manual(不回報已取消、不刪需求)，記錄留在 pendingFinalCleanup 與 cleanupProtectedPaths。
+// 編輯移除 final/ 附件同理(removalPending)：路徑與可信 generation 取自交易裡讀到的舊附件紀錄，和附件清單的變更同一個交易記成待清理，交易成功後才帶 generation 刪；
+// 結案清理(purgeCompletedRequestFiles)把「是否仍被引用」與「有沒有可信 generation」分開判斷，仍被引用而保留的物件不會讓附件清單被清空。
 // 已知限制：取消生效「之後」才寫進 attachments/{requestId}/ 第一層的檔案(舊分頁還在傳)可能殘留；需求文件被刪除之後，
 // cleanupOnDelete 會再清一次第一層，但 final/ 底下沒有可信版本的物件不會被刪(人工處理方式見 docs/request-flow-rollout.md)。
 import { randomUUID } from 'node:crypto'
@@ -369,6 +371,26 @@ function parseEditFields(raw) {
   return out
 }
 
+// 編輯移除的 final/ 附件：路徑與可信 generation 取自「交易裡讀到的舊附件紀錄」(不採用客戶端傳入的版本，也不查目前版本)，
+// 和附件清單的變更在同一個交易裡寫進 pendingFinalCleanup(所以回應遺失、重試都不會遺漏)：
+//   有可信 generation → retry:'auto'(交易成功後帶 generation 刪除；暫時性失敗由之後成功的完成/編輯重試；412 改記為 manual)
+//   沒有可信 generation → retry:'manual'(removed-no-generation)，保留物件等人工確認，絕不無條件刪除
+// 同一路徑已有 manual(或舊格式)記錄時保留原記錄，不降級成 auto。→ 新的 pendingFinalCleanup 陣列，沒有要記的回傳 null
+function removalPending(requestId, cur, remove) {
+  const entries = []
+  for (const a of Array.isArray(cur.attachments) ? cur.attachments : []) {
+    const p = attPath(a, requestId)
+    if (!p || !remove.includes(p) || !isFinalPath(requestId, p)) continue
+    entries.push(isTrustedGeneration(a.generation)
+      ? { path: p, generation: a.generation, retry: 'auto', reason: 'removed-by-edit' }
+      : { path: p, generation: null, retry: 'manual', reason: 'removed-no-generation' })
+  }
+  if (entries.length === 0) return null
+  const byPath = new Map((Array.isArray(cur.pendingFinalCleanup) ? cur.pendingFinalCleanup : []).filter((e) => e && typeof e.path === 'string').map((e) => [e.path, e]))
+  for (const e of entries) { const old = byPath.get(e.path); if (!old || old.retry === 'auto') byPath.set(e.path, e) }
+  return [...byPath.values()]
+}
+
 // 編輯待審核需求。fields：要改的欄位(選填)；attachments：{ expected, remove, add }(選填)——
 //   expected = 使用者載入時看到的附件路徑(並行編輯時比對，不一致就整個放棄，不覆蓋別人已完成的變更)
 //   remove   = 要移除的既有附件路徑(必須是目前文件引用的)
@@ -439,6 +461,8 @@ export async function editRequestCore(firestoreDb, storage, callerEmail, data, {
       if (attachmentsOp) {
         list = [...kept, ...added]
         patch.attachments = list
+        const pend = removalPending(requestId, cur, remove)
+        if (pend) patch.pendingFinalCleanup = pend
       }
       await hooks?.inTx?.()
       tx.update(reqRef, patch)
@@ -446,9 +470,10 @@ export async function editRequestCore(firestoreDb, storage, callerEmail, data, {
     })
     phase = 'committed'
     await hooks?.afterCommit?.()
-    // 3) 寫入成功之後才刪「被移除的舊附件」與客戶端上傳的原檔(盡力而為：刪不掉只留下沒人引用的檔案)，並清掉之前待清理的複本
+    // 3) 寫入成功之後才刪：第一層的舊附件(舊格式，維持既有行為)與客戶端上傳的原檔照路徑刪(盡力而為：刪不掉只留下沒人引用的檔案)；
+    //    被移除的 final/ 附件已在交易裡記成待清理，由 sweep 帶記錄的 generation 刪(版本不符/沒有可信版本時保留，不無條件刪除)
     const leftover = []
-    for (const p of [...remove, ...declared.map((d) => d.storagePath)]) {
+    for (const p of [...remove.filter((p) => !isFinalPath(requestId, p)), ...declared.map((d) => d.storagePath)]) {
       try { await storage.remove(p) } catch { leftover.push(p) }
     }
     await sweepPendingCopies(firestoreDb, storage, requestId)
@@ -514,25 +539,37 @@ function trustedFinals(requestId, data, { includeReferenced }) {
 
 // 清理這筆需求資料夾裡「有明確依據」的物件。data = 需求文件(或刪除前的快照)。
 // → { listed, deleted, failed(暫時性失敗，可重試), kept[{ path, reason, source? }] }(kept = 保留，需人工確認)
-export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false } = {}) {
+//   kept[].referenced：這個物件是否仍被 data.attachments[] 引用(和「有沒有可信 generation」是兩件事：被引用但沒有可信版本、版本不符、manual 保護、暫時性失敗，都是「仍被引用而保留」)
+//   記錄是 manual(或舊格式)的路徑一律受保護：就算附件紀錄上有 generation 也不刪。
+export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false, blockOnReferencedKept = false } = {}) {
   const listed = (await storage.list(attachmentFolder(requestId))).map((o) => o.path)
   const evidence = trustedFinals(requestId, data, { includeReferenced })
+  const referenced = new Set((Array.isArray(data?.attachments) ? data.attachments : []).map((a) => attPath(a, requestId)).filter(Boolean))
+  const manual = new Set((Array.isArray(data?.pendingFinalCleanup) ? data.pendingFinalCleanup : []).filter((e) => e && e.retry !== 'auto').map((e) => e.path))
   const res = { listed, deleted: [], failed: [], kept: [] }
+  // blockOnReferencedKept(結案清理)：已知「仍被引用卻刪不得」(manual 保護、沒有可信 generation)的，整筆不動手，避免附件清單留著指向已被刪掉物件的指標
+  if (blockOnReferencedKept) {
+    const blockers = listed.filter((p) => isFinalPath(requestId, p) && referenced.has(p) && (manual.has(p) || !evidence.get(p)))
+      .map((p) => ({ path: p, reason: manual.has(p) ? 'manual-protected' : 'no-trusted-generation', referenced: true }))
+    if (blockers.length > 0) { res.kept.push(...blockers); res.blocked = true; return res }
+  }
   for (const path of listed) {
     if (isTopLevelObject(requestId, path)) {
       try { await storage.remove(path); res.deleted.push(path) } catch { res.failed.push(path) }
     } else if (isFinalPath(requestId, path)) {
+      const isRef = referenced.has(path)
       const ev = evidence.get(path)
-      if (!ev) { res.kept.push({ path, reason: 'no-trusted-generation' }); continue }
+      if (manual.has(path)) { res.kept.push({ path, reason: 'manual-protected', referenced: isRef }); continue }
+      if (!ev) { res.kept.push({ path, reason: 'no-trusted-generation', referenced: isRef }); continue }
       try {
         await removeExact(storage, path, ev.generation)
         res.deleted.push(path)
       } catch (e) {
-        if (isPreconditionFailed(e)) res.kept.push({ path, reason: 'generation-mismatch', source: ev.source, generation: ev.generation })
+        if (isPreconditionFailed(e)) res.kept.push({ path, reason: 'generation-mismatch', source: ev.source, generation: ev.generation, referenced: isRef })
         else res.failed.push(path)
       }
     } else {
-      res.kept.push({ path, reason: 'unrecognized-path' })
+      res.kept.push({ path, reason: 'unrecognized-path', referenced: referenced.has(path) })
     }
   }
   return res
@@ -547,7 +584,8 @@ async function reconcilePending(firestoreDb, requestId, res, snapshotData) {
   const deleted = new Set(res.deleted)
   // 只有「清理開始前就已經記在文件上」而物件又不在列表裡的，才確定是物件已經沒了；清理期間才新記的紀錄不能因為「不在我的列表」就被移除
   const stale = new Set((Array.isArray(snapshotData?.pendingFinalCleanup) ? snapshotData.pendingFinalCleanup : []).filter((e) => e && !listed.has(e.path)).map((e) => e.path))
-  const keptFinals = new Map(res.kept.filter((k) => isFinalPath(requestId, k.path)).map((k) => [k.path, k]))
+  // 仍被附件清單引用的不記待清理：引用本身就是保護(附件清單不會被清空)；只有沒被引用的孤兒才補記 manual
+  const keptFinals = new Map(res.kept.filter((k) => isFinalPath(requestId, k.path) && !k.referenced).map((k) => [k.path, k]))
   await firestoreDb.runTransaction(async (tx) => {
     const snap = await tx.get(reqRef)
     if (!snap.exists) return
@@ -573,12 +611,31 @@ export async function purgeDeletedRequestFiles(storage, requestId, data) {
 }
 
 // 結案後的附件清理(cleanupOldAttachments)：同樣只刪有明確依據的物件版本。有暫時性失敗、或已發布的複本版本對不上(保留)時回報 purged: false，
-// 呼叫端不能把 attachments 清空(否則唯一的指標會消失)；保留的 final/ 物件記為 manual。
+// 呼叫端不能把 attachments 清空(否則唯一的指標會消失)；沒被引用而保留的孤兒 final/ 記為 manual。
+// 「仍被引用」與「有沒有可信 generation」分開判斷：只要有被引用的物件因缺少可信版本、版本不符、manual 保護或暫時性失敗而保留，就不能標成已清理。
 export async function purgeCompletedRequestFiles(firestoreDb, storage, requestId, data) {
-  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true })
-  await reconcilePending(firestoreDb, requestId, res, data)
-  const blocked = res.failed.length > 0 || res.kept.some((k) => k.source === 'attachment')
+  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true, blockOnReferencedKept: true })
+  if (!res.blocked) await reconcilePending(firestoreDb, requestId, res, data)
+  const blocked = res.failed.length > 0 || res.kept.some((k) => k.referenced)
   return { ...res, purged: !blocked }
+}
+
+// 清理完成後才清空附件清單：交易裡重新讀，附件清單必須和清理用的快照完全一致(路徑、generation、url)，而且仍是 completed 且還沒清過，
+// 才寫入；清理期間被改動就放棄(舊快照不能覆蓋新資料)，下次排程重試。→ true(已標記為已清理) | false(放棄)
+const attachmentKey = (a) => `${a?.storagePath ?? ''}|${a?.generation ?? ''}|${a?.url ?? ''}|${a?.name ?? ''}`
+export async function markRequestPurged(firestoreDb, requestId, snapshotAttachments) {
+  const reqRef = firestoreDb.collection('requests').doc(requestId)
+  const want = (Array.isArray(snapshotAttachments) ? snapshotAttachments : []).map(attachmentKey).sort()
+  return firestoreDb.runTransaction(async (tx) => {
+    const snap = await tx.get(reqRef)
+    if (!snap.exists) return false
+    const cur = snap.data()
+    if (cur.status !== 'completed' || cur.attachmentsPurgedAt) return false
+    const have = (Array.isArray(cur.attachments) ? cur.attachments : []).map(attachmentKey).sort()
+    if (have.length !== want.length || have.some((k, i) => k !== want[i])) return false
+    tx.update(reqRef, { attachments: [], attachmentsPurgedAt: FieldValue.serverTimestamp() })
+    return true
+  })
 }
 
 // ── 取消 ───────────────────────────────────────────────────────────────────

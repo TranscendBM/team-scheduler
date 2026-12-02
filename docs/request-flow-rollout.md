@@ -1,13 +1,14 @@
 # 發稿流程修正：部署切換、回滾與舊版頁面行為
 
-分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `aca63b2`(再上一輪 `7ce92a2`)，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
+分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `d566bd1`(再上一輪 `aca63b2`)，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
 本修訂：附件複本改成「每次操作獨占的路徑」(`final/{opId}-{序號}-{檔名}`)，已發布的複本在後端也不會被其他完成或編輯操作覆蓋；下載 token 只在發布前設定一次，與發布的物件一致；失敗清理只刪這次操作獨占、沒被引用的複本，結果或版本無法確認就保留並記錄待清理；回滾必須保留支援 `final/` 的 `previewFile`、`notifyOnAssign`、`notifyOnReassign`。
+本輪再補：編輯移除 `final/` 附件時，只刪「交易裡讀到的舊附件紀錄」上的物件版本(帶 generation 前置條件)；結案清理把「是否仍被引用」與「有沒有可信 generation」分開判斷，仍被引用而保留的物件不會讓附件紀錄被清空。
 
 ## 上線阻擋項一覽(尚未解決的都不能部署)
 
 1. **`transcend-design` 站台**：仍在使用、跑舊流程，Rules 一生效就會壞(下一節，方案 A 待核准)。
 2. **正式環境已部署的 `storage.rules` 是否符合相依前提**：附件複本防護依賴「最後的 catch-all 全擋、`attachments` 底下只有單層 match」，我這邊無法查證(見「附件的版本與寫入權限」)；不成立就改走「待核准：Storage Rules 加強提案」，那時 Storage Rules 變更也是阻擋項。
-3. **真實 Cloud Storage 與兩個瀏覽器分頁的驗證**：只在 Emulator 與程式層測過(見「還沒在真實瀏覽器驗證的場景」)。
+3. **真實 Cloud Storage 驗證(正式部署前的停點)**：必須在**隔離的測試 Firebase 專案**用真實 Cloud Storage 跑完「驗收條件」第 1~3 項與第 7 項，**不能用 Emulator 結果取代**；沒做完就**不得進入正式部署**(見「切換順序」步驟 0)。最關鍵的是複製回應有沒有帶可信 `generation`：沒有的話，凡是需要建立新複本的提交或編輯都會失敗(見下面「複製回應拿不到可信 generation」)。兩個瀏覽器分頁的操作也還沒驗證(見「還沒在真實瀏覽器驗證的場景」)。
 
 ## 阻擋項 1：transcend-design 站台(未解決前不能部署 Rules)
 
@@ -71,10 +72,11 @@
 - **複製被拒或結果不明就不碰物件**：複製回 412(目的路徑已被別的物件佔住，路徑上的東西不是這次建立的)、結果不明(例如逾時、連線中斷)、複製成功但回應沒有 generation → 不刪、也不 stat 目的路徑，記為 `manual`。複製回 404(來源不存在)確定沒建立任何東西，不留記錄。
 - 刪除時版本對不上(412，物件已被換成別的版本) → 保留，記為 `manual`；其他刪除失敗(暫時性錯誤) → 保留，記為 `auto`。
 - `pendingFinalCleanup` 每筆是 `{path, generation, retry, reason}`：
-  - `retry: 'auto'`(**可自動重試**)：確定是這次建立的複本(有 generation)、只是還沒能刪掉。`reason`：`commit-unconfirmed`(提交結果待確認)、`document-unreadable`(讀不到文件)、`delete-failed`(刪除暫時失敗)。下一次**成功的完成或編輯**會重新檢查：已被文件引用 → 只移除記錄；沒被引用 → 帶同一個 generation 再刪；版本對不上 → 改記為 `manual`，不再自動處理。
-  - `retry: 'manual'`(**需人工確認**)：`reason`：`copy-rejected`(412)、`copy-outcome-unknown`、`copy-generation-missing`、`generation-mismatch`。自動清理(包括之後每一次 sweep)**一律不碰**，避免下一輪又刪到同一個物件；舊格式(沒有 `retry` 欄位)或沒有 generation 的記錄也視同 manual。
+  - `retry: 'auto'`(**可自動重試**)：確定是這次建立的複本(有 generation)、只是還沒能刪掉。`reason`：`commit-unconfirmed`(提交結果待確認)、`document-unreadable`(讀不到文件)、`delete-failed`(刪除暫時失敗)、`removed-by-edit`(編輯移除的 `final/` 舊附件，見下)。下一次**成功的完成或編輯**會重新檢查：已被文件引用 → 只移除記錄；沒被引用 → 帶同一個 generation 再刪；版本對不上 → 改記為 `manual`，不再自動處理。
+  - `retry: 'manual'`(**需人工確認**)：`reason`：`copy-rejected`(412)、`copy-outcome-unknown`、`copy-generation-missing`、`generation-mismatch`、`removed-no-generation`(編輯移除的 `final/` 舊附件紀錄沒有可信 generation)。自動清理(包括之後每一次 sweep)**一律不碰**，避免下一輪又刪到同一個物件；舊格式(沒有 `retry` 欄位)或沒有 generation 的記錄也視同 manual。
+- **編輯移除 `final/` 附件**：被移除的舊附件，路徑與可信 generation **取自交易裡讀到的舊附件紀錄**(不採用客戶端傳入的版本，也不用 list/stat 查到的目前版本補填)，和附件清單的變更**在同一個交易**記進 `pendingFinalCleanup`；交易成功後才用 `ifGenerationMatch` 刪除那個版本。有可信 generation → `auto`(`removed-by-edit`)，暫時性失敗由下一次成功的完成/編輯用**同一個 generation** 重試，版本不符(412)改記 `manual`；沒有可信 generation → `manual`(`removed-no-generation`)，保留物件；該路徑已有 `manual`(或舊格式)記錄時保留原記錄，不降級成 `auto`。交易失敗或結果不明時什麼都不刪(舊附件可能仍被引用，也不會有記錄)；寫入成功但回應遺失時，記錄已在同一個交易寫下，不會遺漏或被重試覆寫(重試同一份編輯會被 `attachments-changed` 擋下)。第一層的舊格式附件與客戶端暫存原檔維持照路徑刪除(既有相容行為)。
 - **整個資料夾的清理(取消、需求被刪除、結案後清理)一律不用前綴刪除**，三個入口共用 `clearRequestObjects`：第一層的暫存原檔、舊需求附件照路徑刪；`final/` 只刪「有可信 generation」的複本、一律帶 generation 前置條件。可信 generation = 後端在**複製回應**裡取得、記在 Firestore 的版本(`attachments[].generation`，或 `auto` 待清理記錄)；list 或 stat 查到的「目前版本」**不能**當歸屬證明。沒有可信版本、記錄是 `manual`、版本對不上(412)、路徑不認得的 `final/` 物件一律保留，**沒有清理記錄也不代表可以刪**。各入口的差別見下面「清理入口與人工清理步驟」。
-- **複製回應拿不到可信 generation → 該次附件提交會在 Firestore 解鎖前失敗**(不只是留下孤兒物件)：`copyToFinal` 取不到 generation 就回 `object-changed`，完成被拒、需求維持鎖定，複製出來的物件保留並記為 `manual`。所以**若正式 GCS 的複製(rewrite)回應不帶 `resource.generation`，所有新提交與附件編輯都會失敗**；這是部署前要在測試專案用真實 Storage 驗證的項目(見「驗收條件」第 7 項)，Emulator 的回應有帶。
+- **複製回應拿不到可信 generation → 凡是需要建立新複本的提交或編輯，都會在 Firestore 寫入新附件前失敗**(不只是留下孤兒物件)：`copyToFinal` 取不到 generation 就回 `object-changed`，完成或編輯被拒(新需求維持鎖定、編輯的欄位與附件都不變)，複製出來的物件保留並記為 `manual`。**範圍**：新需求有附件的提交(`completeRequestAttachments`)、編輯時新增或替換附件(`editRequest` 的 `add`)。**不受影響**：沒有附件的提交、只改文字欄位的編輯、只移除附件的編輯(不建立新複本)。所以**若正式 GCS 的複製(rewrite)回應不帶 `resource.generation`，所有「有新附件」的提交與編輯都會失敗**；這是正式部署前要在隔離測試專案用真實 Storage 驗證的停點(見「驗收條件」第 1、7 項與「切換順序」步驟 0)，Emulator 的回應有帶，**不能取代**。
 - 重複的完成呼叫：後到的發現已經有人用同一份附件完成了，只清自己獨占的複本並回報「已完成」，絕不動先到的複本。這些都有 Emulator 測試，事件順序由 hooks 明確控制(`functions/test/requestUploads.test.js` 的「競態」)，並且用真實 Storage 規則驗證客戶端不能動 `final/`(`functions/test/requestUploadLifecycle.test.js`)。
 
 **相依前提(上線前必須確認，這是阻擋項)**：這個設計依賴「正式環境實際部署的 `storage.rules` 仍有那條全擋的 catch-all，而且沒有更寬的 `attachments/{requestId}/{allPaths=**}` 允許」。已知正式規則與 Git 基準版有差異(讀取規則被還原過)，差異是否只限於讀取，**我這邊無法查證**(沒有權限讀取已部署的規則)。部署 Rules/Hosting 之前，請在 Firebase 主控台 Storage → 規則(唯讀檢視即可)確認：(1) 最後有 `match /{allPaths=**} { allow read, write: if false; }`；(2) `attachments` 底下只有單層 `match /attachments/{requestId}/{fileName}`。兩項有一項不成立，這個修法的防護就不成立，**停止部署**，改走下面「待核准」的 Storage Rules 提案。
@@ -136,12 +138,12 @@
 
 | 步驟 | 指令(都要帶 `--project team-scheduler-dc7ce`) | 失敗時 |
 |---|---|---|
-| 0. 準備 | 通過 lint、`npm test`、`npm run test:rules`、Functions 測試；**唯讀確認正式環境已部署的 `storage.rules` 符合「附件的版本與寫入權限」的相依前提**(最後的 catch-all 全擋、`attachments` 底下只有單層 match，不符就停，改走 Storage Rules 提案)；`npm run build` **只跑一次**，記下 `dist/index.html` 與 `dist/assets/*.js` 的 SHA-256；公告維護窗口，並依上面「部署期間的暫停範圍與恢復條件」暫停新提交、核准、駁回、改派(主管回覆確認)，事先開好舊版測試分頁；確認部署範圍不含 storage | 任何一項失敗(含 Storage 相依前提不成立)：**停在這裡**，什麼都還沒部署 |
-| 1. Functions(十個函式一起) | `npx firebase deploy --only functions:reviewRequest,functions:completeRequestAttachments,functions:cancelRequestUpload,functions:editRequest,functions:confirmRequestSubmission,functions:previewFile,functions:notifyOnAssign,functions:notifyOnReassign,functions:cleanupOnDelete,functions:cleanupOldAttachments --project team-scheduler-dc7ce`；部署後用 `npx firebase functions:list --project team-scheduler-dc7ce`(唯讀)確認八個都在 | **停在這裡**，什麼都不要往下做。新 callable 沒人呼叫；`previewFile` 與 `notifyOn*` 同時接受舊路徑與 `final/` 路徑，舊分頁看不到差異；**只部署成功一部分也一樣停**：缺任何一個，新版 Hosting 就會壞(見上方「函式清單」)，所以八個都確認存在才能進步驟 2。修好重試或放棄，不需要回滾其他東西 |
+| 0. 準備 | 通過 lint、`npm test`、`npm run test:rules`、Functions 測試；**唯讀確認正式環境已部署的 `storage.rules` 符合「附件的版本與寫入權限」的相依前提**(最後的 catch-all 全擋、`attachments` 底下只有單層 match，不符就停，改走 Storage Rules 提案)；`npm run build` **只跑一次**，記下 `dist/index.html` 與 `dist/assets/*.js` 的 SHA-256；公告維護窗口，並依上面「部署期間的暫停範圍與恢復條件」暫停新提交、核准、駁回、改派(主管回覆確認)，事先開好舊版測試分頁；確認部署範圍不含 storage；**停點：已在隔離的測試 Firebase 專案用真實 Cloud Storage 跑完「驗收條件」第 1~3 項與第 7 項，並記錄結果(Emulator 結果不能取代)** | 任何一項失敗(含 Storage 相依前提不成立、真實 Cloud Storage 驗證沒做或沒過)：**停在這裡**，什麼都還沒部署 |
+| 1. Functions(十個函式一起) | `npx firebase deploy --only functions:reviewRequest,functions:completeRequestAttachments,functions:cancelRequestUpload,functions:editRequest,functions:confirmRequestSubmission,functions:previewFile,functions:notifyOnAssign,functions:notifyOnReassign,functions:cleanupOnDelete,functions:cleanupOldAttachments --project team-scheduler-dc7ce`；部署後用 `npx firebase functions:list --project team-scheduler-dc7ce`(唯讀)確認十個都在，**而且每個都是這次的新版**(主控台 Functions 頁逐一核對最後部署時間晚於這次部署開始時間；`cleanupOnDelete`、`cleanupOldAttachments`、`previewFile`、`notifyOn*` 是既有函式，「存在」不代表已更新) | **停在這裡**，什麼都不要往下做。新 callable 沒人呼叫；`previewFile` 與 `notifyOn*` 同時接受舊路徑與 `final/` 路徑，舊分頁看不到差異；**只部署成功一部分也一樣停**：缺任何一個，新版 Hosting 就會壞(見上方「函式清單」)，所以十個都確認是新版才能進步驟 2。修好重試或放棄，不需要回滾其他東西 |
 | 2. Hosting `ts-mkd` | `npx firebase deploy --only hosting:ts-mkd --project team-scheduler-dc7ce`，之後做下面「核對新版 bundle」 | **停在這裡**，不要部署 Rules、不要動 `transcend-design`。兩站仍是舊版，行為不變；重試即可 |
 | 3. Hosting `transcend-design` | `npx firebase deploy --only hosting:transcend-design --project team-scheduler-dc7ce`(同一個 `dist`，不重新 build)，之後同樣核對 | **停在這裡，不要部署 Rules**。此時 `ts-mkd` 是新版、舊 Rules 下新建需求會被擋：優先重試這一步；來不及就把 `ts-mkd` 的 Hosting 回復到上一版，讓兩站回到一致。**任何一站還在舊版時都不能部署 Rules** |
 | 4. Firestore Rules | `npx firebase deploy --only firestore:rules --project team-scheduler-dc7ce` | 部署被拒(語法錯誤)時 Rules 維持舊版：兩站是新版、Rules 是舊版，新建需求被擋。立刻修正重試；超過幾分鐘修不好，就依「回滾」把兩站 Hosting 回復到上一版 |
-| 5. 驗證 | 兩站首頁與 bundle(下面「核對新版 bundle」)；**上面「驗收條件」六項(複本版本、token、清理待重試、從 Firestore URL 實際下載、通知連結、預覽)**；**舊版測試分頁的新建與核准被擋下**(Rules 生效後才做；這個行為事先已在隔離環境驗證，見下一節)；用測試帳號走一遍「待驗證清單」的 1~7 項(含附件預覽下載、完成回應遺失的重試、編輯附件) | 驗證失敗：進入「回滾」，先走暫停與檢查 |
+| 5. 驗證 | 兩站首頁與 bundle(下面「核對新版 bundle」)；**上面「驗收條件」七項(複本版本、token、清理待重試、從 Firestore URL 實際下載、通知連結、預覽、清理與編輯移除不繞道)**；**舊版測試分頁的新建與核准被擋下**(Rules 生效後才做；這個行為事先已在隔離環境驗證，見下一節)；用測試帳號走一遍「待驗證清單」的 1~7 項(含附件預覽下載、完成回應遺失的重試、編輯附件) | 驗證失敗：進入「回滾」，先走暫停與檢查 |
 | 6. 恢復 | 「部署期間的暫停範圍與恢復條件」四項**全部成立**後，先恢復核准、駁回、改派，再恢復新提交，並通知同仁**強制重新整理(Ctrl+F5)** | — |
 
 `hosting:ts-mkd` 的範圍：Codex 已用 Firebase CLI 15.24.0 與基準版 `firebase.json` 離線確認，篩選結果只有 `ts-mkd`；`hosting:transcend-design` 的寫法同理但尚未驗證。**每一次部署都先看輸出**，確認只列出預期的站台或函式、沒有 storage，不符就中止。
@@ -158,9 +160,9 @@
 4. **清理待重試**：沒有「附件未完成」「取消中」的需求；沒有 `pendingAttachments` 大於 0 的需求；文件上沒有殘留的 `pendingFinalCleanup`，若有：`retry: 'auto'` 的確認路徑沒被引用、等下一次成功的操作清掉；`retry: 'manual'` 的**逐筆人工確認**(見「附件鎖與物件版本的狀態與判讀」)，確認前不刪。
 5. **通知連結**：發稿與改派通知(測試環境，寄到測試信箱)裡 `final/` 附件的連結是可點的、點得開；信裡沒有「連結無效」。
 6. **預覽**：新版畫面對 `final/` 附件的預覽與下載正常；舊附件(舊路徑)照常。
-7. **清理入口不繞道**：(a) **複製回應帶 generation**：在真實 Cloud Storage 完成一次附件提交成功(代表回應有 `resource.generation`；沒有的話提交會失敗，見上)，且 `attachments[].generation` 等於物件實際的 generation；(b) 取消一筆資料夾裡有未認領 `final/` 物件的測試需求 → 回 `cleanup-manual`、畫面顯示「清理未完成」、物件與需求都還在；(c) 刪除一筆已完成的測試需求 → 第一層與有 generation 的複本被清掉，Cloud Logging 沒有未預期的 WARNING；手動放一個沒有記錄的 `final/` 物件在該資料夾，刪除需求後它**仍在**；(d) `cleanupOnDelete` 與 `cleanupOldAttachments` 部署的是新版(基準版的前綴刪除會把 (b)(c) 的保護物件刪掉)。
+7. **清理與編輯移除不繞道、不降級**：(a) **複製回應帶 generation**：在真實 Cloud Storage 完成一次附件提交成功(代表回應有 `resource.generation`；沒有的話提交會失敗，見上)，且 `attachments[].generation` 等於物件實際的 generation；(b) 取消一筆資料夾裡有未認領 `final/` 物件的測試需求 → 回 `cleanup-manual`、畫面顯示「清理未完成」、物件與需求都還在；(c) 刪除一筆已完成的測試需求 → 第一層與有 generation 的複本被清掉，Cloud Logging 沒有未預期的 WARNING；手動放一個沒有記錄的 `final/` 物件在該資料夾，刪除需求後它**仍在**；(d) `cleanupOnDelete` 與 `cleanupOldAttachments` 部署的是新版(基準版的前綴刪除會把 (b)(c)(f) 的保護物件刪掉)；(e) **編輯移除**：在測試需求編輯移除一個 `final/` 附件 → Storage 實際只刪那個版本(看 Cloud Audit Log 或物件版本，刪除請求帶 `ifGenerationMatch`)，其餘附件的連結仍可下載；把另一筆測試需求的複本換成別的版本後再編輯移除 → 物件保留、文件記 `manual`(`generation-mismatch`)；(f) **結案清理**：讓一筆測試需求的 `completedAt` 超過 30 天(測試專案)，附件紀錄缺 generation 或有 `manual` 記錄時，執行排程後**附件紀錄與物件都還在**、沒有 `attachmentsPurgedAt`，Firestore 連結仍回 200；正常的那筆才被清空並標記。
 
-這些在 Emulator 已有自動化測試(見下方各項的測試位置與限制)；**真實 Cloud Storage 沒有驗證過**，所以第 1~3 項與第 7 項部署前要在測試專案用真實 Storage 實際跑一次。
+這些在 Emulator 已有自動化測試(見下方各項的測試位置與限制)；**真實 Cloud Storage 沒有驗證過**，所以第 1~3 項與第 7 項**必須**在隔離的測試專案用真實 Cloud Storage 實際跑一次，這是**正式部署前的停點**，Emulator 結果不能取代。
 
 ### 舊分頁的寫入阻擋：先在隔離環境驗證，再上正式
 
@@ -297,8 +299,8 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 | 完成進行中 | 同「上傳中」，但資料夾裡已出現 `final/{opId}-…` 的複本(路徑含這次操作的隨機 `opId`) | 後端正在複製、寫入(callable 逾時上限 120 秒) | 暫停後等 3 分鐘再查；變成 0 就是完成了。仍沒變而且提交人確認頁面已關閉，才當成「上傳中」處理(取消會保留這次尚未記錄的複本並回報「清理未完成」，等完成那一邊自己清掉後再取消一次；見「清理入口與人工清理步驟」) |
 | 完成：附件引用 `final/` 複本 | `pendingAttachments` 是 0，`attachments[].storagePath` 是 `attachments/{id}/final/{opId}-{序號}-{檔名}`，有 `sourcePath`、`generation`，文件有 `attachmentsCompletedAt`；每個引用的複本物件都存在，物件的 generation 等於記錄的 `generation`，URL 的 token 是物件上有效的 token | 後端驗證過的版本；客戶端與其他後端操作都改不到 | 不用處理。**不要刪除 `final/` 底下被引用的物件、不要手動改 token** |
 | 完成但複本缺檔 | 附件引用的 `final/` 物件不存在 | 理論上不會發生(客戶端不能刪)；可能是人工在主控台刪了 | 通知工程人員；不要手動改 `attachments` |
-| 有待清理複本(`retry: 'auto'`) | 文件有 `pendingFinalCleanup`，該筆 `retry` 是 `auto`、有 `generation`；`final/` 物件沒被 `attachments[]` 引用 | 某次失敗的完成/編輯，確定是它建立的複本，但提交結果待確認或刪除暫時失敗，保留了它 | **可自動重試**：下一次成功的完成/編輯會用記錄的 generation 清掉。**不要手動刪、不要改 `pendingFinalCleanup`**；急著回滾時，取消該需求(後端清整個資料夾)或由工程人員以記錄的 generation 逐一確認後處理 |
-| 有待清理複本(`retry: 'manual'`) | 該筆 `retry` 是 `manual`(`reason`：`copy-rejected`、`copy-outcome-unknown`、`copy-generation-missing`、`generation-mismatch`)，常沒有 `generation`；路徑上的物件不一定是這次建立的 | 複製被拒、結果不明、沒有 generation，或刪除時版本對不上 | **需人工確認，自動清理絕不碰**：由工程人員先確認該路徑沒被 `attachments[].storagePath` 引用，再查物件的建立時間與 generation，判斷是誰建立的；確認是孤兒才以**該物件目前確切的 generation**帶前置條件刪除。**被引用的絕不刪、不改 token**。判斷不了就留著(沒人引用的孤兒不影響任何功能) |
+| 有待清理複本(`retry: 'auto'`) | 文件有 `pendingFinalCleanup`，該筆 `retry` 是 `auto`、有 `generation`；`final/` 物件沒被 `attachments[]` 引用 | 某次失敗的完成/編輯，確定是它建立的複本，但提交結果待確認或刪除暫時失敗，保留了它 | **可自動重試**(`reason` 含 `removed-by-edit`：編輯移除的舊附件)：下一次成功的完成/編輯會用記錄的 generation 清掉。**不要手動刪、不要改 `pendingFinalCleanup`**；急著回滾時，取消該需求(後端清整個資料夾)或由工程人員以記錄的 generation 逐一確認後處理 |
+| 有待清理複本(`retry: 'manual'`) | 該筆 `retry` 是 `manual`(`reason`：`copy-rejected`、`copy-outcome-unknown`、`copy-generation-missing`、`generation-mismatch`、`removed-no-generation`)，常沒有 `generation`；路徑上的物件不一定是這次建立的 | 複製被拒、結果不明、沒有 generation、刪除時版本對不上，或編輯移除的舊附件紀錄沒有可信 generation | **需人工確認，自動清理絕不碰**：由工程人員先確認該路徑沒被 `attachments[].storagePath` 引用，再查物件的建立時間與 generation，判斷是誰建立的；確認是孤兒才以**該物件目前確切的 generation**帶前置條件刪除。**被引用的絕不刪、不改 token**。判斷不了就留著(沒人引用的孤兒不影響任何功能) |
 | 完成後殘留原檔 | 資料夾裡除了被引用的 `final/` 複本，還有同名的客戶端原檔 | 完成時刪原檔失敗(盡力而為)，沒人引用 | 不影響任何人，可以日後清理；清理前確認它不在 `attachments[].storagePath` 裡 |
 | 取消進行中 | 有 `cancelRequestedAt`，近 3 分鐘內 | 後端正在清理，結束後文件會消失 | 等 3 分鐘，文件消失就完成了 |
 | 清理失敗(取消中) | 有 `cancelRequestedAt`，超過 3 分鐘仍在；通常有 `cleanupAttempts`、`cleanupFailedPaths` | 檔案沒清乾淨，系統保留文件等重試 | `cleanupFailedPaths` 有值(暫時性失敗)：請提交人按「重試清理並取消」，只會清第一層原檔與有可信 generation 的複本。**`cleanupProtectedPaths` 有值(畫面顯示「清理未完成」)**：有 `final/` 複本需人工確認，重試不會自己好；**不要**在主控台刪整個 `attachments/{id}/` 資料夾或前綴，照「清理入口與人工清理步驟」逐一處理。**不要**改旗標 |
@@ -312,7 +314,8 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 |---|---|---|
 | 取消(`cancelRequestUpload`) | 第一層原檔；`final/` 只刪「取得取消權之後讀到的文件」裡 `auto` 且有 generation 的記錄(帶 generation)。取消權已取得，之後的完成一定被拒，所以這些複本不可能再被發布 | `manual`、沒有記錄、沒有 generation、版本對不上、路徑不認得的 `final/` |
 | 需求刪除(`cleanupOnDelete`) | 第一層檔案；`final/` 只刪「刪除前的文件快照」裡有 generation 的附件與 `auto` 記錄(帶 generation)。可重跑：物件已不在視為完成 | 同上；文件已不在，沒有地方可記，改寫 Cloud Logging(WARNING「附件資料夾裡有受保護、沒有刪除的物件」，含路徑與原因) |
-| 結案後 30 天清理(`cleanupOldAttachments`) | 同需求刪除；成功才清空 `attachments` | 有暫時性失敗、或已發布的複本版本對不上時，**不清空 `attachments`**(唯一的指標不能消失)，寫 log，下次再試；保留下來的 `final/` 記為 `manual` |
+| 結案後 30 天清理(`cleanupOldAttachments`) | 同需求刪除；**「仍被引用」與「有沒有可信 generation」分開判斷**：只要有仍被 `attachments[]` 引用的 `final/` 物件缺少可信 generation、記錄是 `manual`(附件紀錄有 generation 也一樣受保護)，**整筆不動手**；版本對不上(412)或暫時性失敗則保留該物件。以上任何一種都**不清空 `attachments`、不標成已清理**，寫 log，下次再試。清空前在交易裡重新讀文件，附件清單(路徑、generation、url)必須和清理用的快照一致才寫入，清理期間被改動就放棄(舊快照不能覆蓋新資料)。重跑安全：物件已不在視為完成，已清過的不再處理 | 仍被引用而保留的物件(引用本身就是保護，不另記待清理)；**沒被引用**的孤兒 `final/`(沒有可信版本)保留並記為 `manual`(`unrecorded-final`)，不會被誤判成仍被引用 |
+| 編輯移除 `final/` 附件(`editRequest`) | 交易成功後，對「舊附件紀錄」上有可信 generation 的物件帶 generation 刪除(經 `auto` 記錄與 sweep) | 沒有可信 generation、版本不符、已有 `manual` 記錄的物件 |
 | 失敗收尾與 sweep(完成/編輯) | 只刪「這次操作自己建立、未發布、有 generation」的複本；sweep 只重試 `auto` | `manual`、舊格式、沒有 generation |
 
 **取消保留需求的條件**：取消的清理做完後，資料夾裡仍有 `final/` 物件(或其他不認得的路徑)，或文件上仍有待清理記錄，需求就**保留**(狀態維持「取消中」)，後端回 `cleanup-manual`：記在 `cleanupProtectedPaths` 與 `pendingFinalCleanup`(沒有記錄的補一筆 `manual`，原因 `unrecorded-final`)，前端顯示「清理未完成」，**不回報已取消、不刪需求、不另建一筆**(下一次送出會先處理這筆，仍卡著就停下來)。暫時性刪除失敗則回 `cleanup-incomplete`(重試即可)。刪除需求之前會在交易裡再確認文件上沒有待清理記錄，所以取消、記錄待清理、刪除需求交錯時，記錄與保護不會消失。若清理期間複製剛寫出的複本被取消看到(完成那一邊還沒記錄)，取消會保留它、回報「清理未完成」；完成被拒後會用自己記錄的 generation 清掉自己的複本，**再按一次取消**即可(物件已不在的待查記錄會自動移除)。
@@ -386,7 +389,7 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 3. **B 的附件**：用 Firestore 讀出的 `attachments[].url` 原封不動下載，有效 token 回 200、內容是預期版本；新版 `previewFile` 對 B 的 `final/` 附件預覽正常；發稿與改派通知(測試信箱)裡 B 的附件連結有效、沒有「連結無效」。
 4. **其他寫入**：對 B 試核准、駁回、設計師推進狀態、結案，逐一記錄在舊 Rules 下的結果(上面「回滾影響」說明沒有逐一驗證過這些)；A、C 也各做一次當對照。
 5. **待清理**：確認沒有 `retry: 'manual'` 的 `pendingFinalCleanup` 沒處理；`auto` 的沒有因回滾而被自動刪到被引用的複本(被引用的複本一律保留)。
-6. **清理函式**：確認線上的 `cleanupOnDelete`、`cleanupOldAttachments` 是新版(不是基準版)；對測試需求重做「驗收條件」第 7 項 (b)(c)，保護的 `final/` 物件不被刪。
+6. **清理函式**：確認線上的 `cleanupOnDelete`、`cleanupOldAttachments` 是新版(不是基準版)；對測試需求重做「驗收條件」第 7 項 (b)(c)(e)(f)，保護的 `final/` 物件不被刪、結案清理不清空仍保留物件的附件紀錄。
 7. **恢復**：把 Rules 與 Hosting 換回新版後，B 可以再編輯(改說明、新增與移除附件都成功)，原有附件的連結與 token 不變。
 
 Rules 層(第 2 項)已有 Emulator 自動化測試(`test/rules/rollback-baseline-rules.test.js`)；**瀏覽器層(舊版畫面實際操作)與真實 Cloud Storage 沒有驗證過**，部署前要在隔離環境補做。
@@ -470,7 +473,7 @@ Functions(含 `editRequest` 的後端清理改動) → Hosting(兩站) → Fires
 | 取消先成功 / 完成先成功 | 取消先：之後的完成被拒，檔案與需求都清掉。完成先：之後的取消被拒，不刪任何檔案。 |
 | 清理中斷/部分失敗 | 需求保留為「取消中」，記錄失敗的路徑與次數，不能審核；提交人按「重試清理並取消」從中斷處繼續；只清屬於這筆需求資料夾的物件，不動別筆需求、被引用的附件或其他資料夾。 |
 | 上傳到一半關閉分頁/斷線 | 需求維持鎖定。超過 10 分鐘後「我的需求」顯示「附件未完成」並出現取消按鈕。**10 分鐘只是畫面提醒與按鈕出現的資格，不是上傳已停止的證據**：就算另一個分頁還在上傳，取消取得取消權後它的回填也會被拒。取消生效後才寫進 `attachments/{id}/` 第一層的檔案(舊分頁還在傳)可能殘留；需求被刪除時 `cleanupOnDelete` 還會再清一次第一層(`final/` 只刪有可信 generation 的)。 |
-| 編輯附件(新增、移除、替換) | 客戶端把新檔案上傳到 `attachments/{id}/`，呼叫 `editRequest`：後端驗證並複製新檔案，欄位與附件在同一個交易裡寫入。載入後別人先改了附件 → 整個放棄(`attachments-changed`)，不覆蓋對方，自己這次寫出的複本被清掉；任何失敗都保留原附件與原欄位。成功後才刪被移除的舊附件與客戶端原檔(盡力而為)。 |
+| 編輯附件(新增、移除、替換) | 客戶端把新檔案上傳到 `attachments/{id}/`，呼叫 `editRequest`：後端驗證並複製新檔案，欄位與附件在同一個交易裡寫入。載入後別人先改了附件 → 整個放棄(`attachments-changed`)，不覆蓋對方，自己這次寫出的複本被清掉；任何失敗都保留原附件與原欄位，**舊附件完全不動**。成功後：被移除的 `final/` 舊附件依「交易裡讀到的舊紀錄」帶 generation 刪除(版本不符或沒有可信 generation 就保留並記 `manual`)；第一層的舊格式附件與客戶端原檔照路徑刪(盡力而為)。拿不到新複本的可信 generation 時，這次編輯在寫入前失敗(只移除附件、只改文字不受影響)。 |
 | 兩個分頁同時送出 | 各自一筆需求、各自的檔案路徑，互不影響；一個失敗只清自己的檔案。 |
 | 異常旗標(null、字串、負數、小數、超過 10 …) | 核准、駁回、完成、取消、編輯一律不放行；只有確實沒有該欄位的舊資料視為相容。 |
 
