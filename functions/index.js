@@ -8,16 +8,23 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getStorage } from 'firebase-admin/storage'
 import { createMailer } from './mailer.cjs'
-import { STORAGE_BUCKET, safeAttachmentUrl, parseAttachmentStoragePath, isAttachmentPathForRequest, resolveAttachmentPath, safeAttachmentUrlForRequest } from './attachmentPaths.js'
+import { resolveStorageConfig, verifiedBucketGetter } from './bucketConfig.js'
+import { safeAttachmentUrl, parseAttachmentStoragePath, isAttachmentPathForRequest, resolveAttachmentPath, safeAttachmentUrlForRequest } from './attachmentPaths.js'
 import { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter, purgeDeletedRequestFiles, purgeCompletedRequestFiles, settlePurgedAttachments } from './requestUploads.js'
 import {
   isValidDateString, normalizeDesignerList, normalizeCcList, designerEligibility,
   attachmentsReady, isDelegatedAt, findConflicts, MAX_TEXT_LENGTH,
 } from './requestReview.js'
 
-initializeApp({ storageBucket: STORAGE_BUCKET })
+// Storage bucket 只由「執行中的專案 ID ↔ 已核准 bucket」(bucketConfig.js)決定：核對不過(取不到專案、不在核准表、Emulator/隔離專案誤配正式 bucket…)
+// 不會讓函式載入失敗(其他不碰 Storage 的函式照常)，但**所有 Storage 操作在碰到 Storage 之前就丟 StorageConfigError**，不退回正式 bucket。
+let storageConfig
+let storageConfigError = null
+try { storageConfig = resolveStorageConfig() } catch (e) { storageConfigError = e; logger.error('Storage 設定核對失敗，所有 Storage 操作都會被拒絕', { reason: e.reason, message: e.message }) }
+initializeApp(storageConfig ? { storageBucket: storageConfig.bucket } : {})
 const db = getFirestore()
-const bucket = () => getStorage().bucket()
+// 每次取 bucket 都先重新核對設定，再核對實際開啟的 bucket 名稱(轉接器、預覽、清理都走這個)
+const bucket = verifiedBucketGetter(() => { if (storageConfigError) throw storageConfigError; return resolveStorageConfig() }, () => getStorage().bucket())
 
 // 組出寄信用的 CC 名單：去重、拿掉空值、拿掉已經在收件人(to)裡的信箱(不必重複收兩次)。
 // extraGroups 可以傳多組陣列(例如 [提交人], 主管清單, 主管另外勾選的 CC planner)，這裡統一攤平處理。

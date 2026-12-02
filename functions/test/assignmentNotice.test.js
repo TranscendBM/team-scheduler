@@ -138,7 +138,8 @@ test('寄信本身失敗：照原本行為往外丟錯(讓平台重試)，而且
 
 // ── 附件連結：發稿與改派通知(寄信用 mock)都要能為後端複本 attachments/{id}/final/{...} 產生合法連結 ─────────────────
 // 215681d 的通知函式只認 attachments/{id}/{檔名}，會把複本附件顯示成「連結無效」，所以回滾時不能把 notifyOnAssign / notifyOnReassign 退回基準版。
-const BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
+const { getTrustedBucket } = await import('../bucketConfig.js')
+const BUCKET = getTrustedBucket() // 目前環境(本機 Emulator 測試專案)已核對的 bucket，不是寫死的正式 bucket
 const urlFor = (path, token = 'tok123') => `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(path)}?alt=media&token=${token}`
 const att = (name, path) => ({ name, url: urlFor(path), size: 10, storagePath: path })
 

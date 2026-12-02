@@ -1,6 +1,8 @@
 // 附件網址/路徑的嚴格驗證(從 index.js 原樣搬出來，沒有任何 firebase 依賴)：previewFile、通知信、結案清理(requestUploads.js)共用同一套規則，
 // 不複製另一份，也不會造成 index.js ↔ requestUploads.js 的循環依賴。
-export const STORAGE_BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
+import { getTrustedBucket } from './bucketConfig.js'
+// 「本專案的 bucket」= 伺服端可信設定(bucketConfig.js：專案 ID ↔ bucket 的核准對應)，不從附件 URL、前端參數或 Firestore 資料決定；
+// 設定缺失或不一致時 getTrustedBucket 丟 StorageConfigError(不靜默退回正式 bucket)。
 
 // 共用的附件網址解析/驗證 —— 只有「https、host 是 Firebase Storage、bucket 是本專案、
 // 路徑在 attachments/ 底下」的網址才算合法，其餘一律當作無效(null)。
@@ -8,6 +10,7 @@ export const STORAGE_BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
 // 回傳 { path, url } 或 null；path 是解碼過的 Storage 路徑，url 是正規化過的網址字串。
 // 只給下面的小函式與 diagnoseAttachment 使用，外面一律透過它們取用，永遠不會有人對 malformed URL 直接 .match(...)[1] 而炸掉。
 export function parseAttachmentUrl(rawUrl) {
+  const trustedBucket = getTrustedBucket()
   let u
   try {
     u = new URL(String(rawUrl))
@@ -19,7 +22,7 @@ export function parseAttachmentUrl(rawUrl) {
   const m = u.pathname.match(/^\/v0\/b\/([^/]+)\/o\/([^/]+)$/)
   if (!m) return null
   const [, bkt, encodedPath] = m
-  if (bkt !== STORAGE_BUCKET) return null
+  if (bkt !== trustedBucket) return null
   let path
   try { path = decodeURIComponent(encodedPath) } catch { return null }
   if (!path.startsWith('attachments/')) return null
@@ -87,7 +90,7 @@ export function diagnoseAttachment(attachment, docId) {
   if (u.protocol !== 'https:' || u.hostname !== 'firebasestorage.googleapis.com') return 'untrusted-url-host'
   const m = u.pathname.match(/^\/v0\/b\/([^/]+)\/o\/([^/]+)$/)
   if (!m) return 'invalid-url'
-  if (m[1] !== STORAGE_BUCKET) return 'bucket-mismatch'
+  if (m[1] !== getTrustedBucket()) return 'bucket-mismatch'
   const urlPath = parseAttachmentStoragePath(attachment.url)
   if (!urlPath) return 'invalid-url'
   if (attachment.storagePath !== undefined && attachment.storagePath !== urlPath) return 'url-storagepath-mismatch'

@@ -15,6 +15,8 @@ const { getStorage } = await import('firebase-admin/storage')
 const { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter } = await import('../requestUploads.js')
 const { reviewRequestCore, handleCleanupOnDelete, cleanupOnDelete, runCleanupOldAttachments } = await import('../index.js')
 const { attachmentLockState } = await import('../requestReview.js')
+const { getTrustedBucket, PRODUCTION_BUCKET } = await import('../bucketConfig.js')
+const { resolveAttachmentPath } = await import('../attachmentPaths.js')
 
 const db = getFirestore()
 const bucket = () => getStorage().bucket()
@@ -1811,4 +1813,77 @@ test('結案清理(嚴格驗證)：沒有 storagePath、但 URL 通過驗證的�
   assert.deepEqual(r.attachments, [])
   assert.ok(r.attachmentsPurgedAt)
   assert.equal(r.attachmentPurgeReview, undefined)
+})
+
+// ── 環境隔離：同一個已核對的 bucket 用於 Storage 轉接器、產生/驗證/下載附件 URL ─────────────────────────────
+// 本機測試專案(demo-team-scheduler-rules)的 bucket 名稱和正式環境不同；全程只對本機 Emulator 發請求。
+test('環境隔離：轉接器開啟的 bucket、產生的下載 URL、驗證與實際下載都是同一個隔離 bucket(名稱與正式不同)，正式 bucket 的 URL 不被接受', async () => {
+  const trusted = getTrustedBucket()
+  assert.notEqual(trusted, PRODUCTION_BUCKET, '測試用的是名稱不同的隔離 bucket')
+  assert.equal(bucket().name, trusted, '轉接器實際開啟的就是核對過的 bucket')
+  const snap = await completedRequest('r', 1)
+  const [a] = snap.attachments
+  assert.equal(new URL(a.url).pathname.split('/o/')[0], `/v0/b/${trusted}`, '產生的 URL 用核對過的 bucket')
+  assert.equal(resolveAttachmentPath(a, 'r'), a.storagePath, '驗證通過')
+  await assertDownloads('r', ['content-0']) // 實際下載(Emulator)
+  assert.equal(resolveAttachmentPath({ ...a, url: a.url.replace(trusted, PRODUCTION_BUCKET) }, 'r'), null, '正式 bucket 的 URL 不被接受')
+})
+
+// ── 待人工確認優先於 auto 清理 ────────────────────────────────────────────────────────────
+// 同一個 final/ 路徑同時有「待人工確認的附件紀錄」與「帶正確 generation 的 auto 待清理記錄」：任何一輪都不送刪除請求，物件與原紀錄不變，
+// 人工確認紀錄只有一筆，不標記整筆已清理；同筆無衝突的正常附件仍照常安全清理。
+for (const variant of ['bucket', 'mismatch']) {
+  test(`結案清理：待人工確認附件(${variant === 'bucket' ? 'URL 指向其他 bucket、storagePath 指向 final/' : 'URL 指向 final/、storagePath 指向別處'})與同路徑 auto 記錄(帶正確 generation) → 首次與重跑都 0 次刪除；物件、原紀錄、auto 記錄不變；人工紀錄一筆；不標記；正常附件照常清理`, async () => {
+    const snap = await completedRequest('r', 1)
+    const [A] = snap.attachments
+    const P = 'attachments/r/final/aaaaaaaaaaaa-0-conflict.pdf'
+    const Q = 'attachments/r/final/bbbbbbbbbbbb-0-elsewhere.pdf'
+    await putWithToken(P, 'conflict final body', 'tokP')
+    if (variant === 'mismatch') await putWithToken(Q, 'elsewhere final body', 'tokQ') // storagePath 指向的另一個候選物件(也只用來保護)
+    const genP = (await storage.stat(P)).generation
+    const rec = variant === 'bucket'
+      ? { name: '衝突.pdf', url: urlFor('some-other-project.appspot.com', P, 'x'), size: 19, storagePath: P, generation: genP }
+      : { name: '衝突.pdf', url: urlFor(bucket().name, P, 'tokP'), size: 19, storagePath: Q, generation: genP }
+    await addAttachmentRecord('r', rec)
+    const autoEntry = { path: P, generation: genP, retry: 'auto', reason: 'commit-unconfirmed' }
+    await setPending('r', [autoEntry])
+    await completeLongAgo('r')
+
+    const perRound = []
+    for (let i = 0; i < 3; i++) {
+      const { s, calls } = spied(strictStorage)
+      const out = await runCleanupOldAttachments({ firestoreDb: db, storage: s })
+      assert.equal(out.cleaned, 0)
+      perRound.push(calls.remove.filter((c) => c.path === P || c.path === Q).length)
+      if (i === 0) assert.deepEqual(finalRemoves(calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[A.storagePath, A.generation]], '無衝突的正常 final/ 附件 A 帶原 generation 清掉')
+      else assert.deepEqual(calls.remove, [], '重跑沒有任何刪除請求')
+      const r = await getRequest('r')
+      assert.deepEqual(r.attachments, [rec], '原附件紀錄與 URL 不變')
+      assert.deepEqual(r.pendingFinalCleanup, [autoEntry], 'auto 記錄原樣保留(沒有被改成別的、也沒有被執行)')
+      assert.equal(r.attachmentPurgeReview.length, 1, '人工確認紀錄只有一筆')
+      assert.equal(r.attachmentsPurgedAt, undefined)
+      assert.equal((await storage.stat(P)).generation, genP, '物件版本不變')
+      assert.equal(await readObject(P), 'conflict final body')
+      if (variant === 'mismatch') assert.equal(await readObject(Q), 'elsewhere final body')
+    }
+    assert.deepEqual(perRound, [0, 0, 0], '三輪對受保護路徑的刪除請求數')
+  })
+}
+
+test('auto 重試入口(sweep)遵守同一保護：待人工確認的附件牽涉的路徑，即使 auto 記錄的 generation 相符，之後成功的編輯也不刪，記錄原樣保留', async () => {
+  await putRequest('p', { pendingAttachments: 0 })
+  const P = 'attachments/p/final/cccccccccccc-0-conflict.pdf'
+  await putWithToken(P, 'protected body', 'tokP')
+  const genP = (await storage.stat(P)).generation
+  const rec = { name: '衝突.pdf', url: urlFor('some-other-project.appspot.com', P, 'x'), size: 14, storagePath: P, generation: genP }
+  await addAttachmentRecord('p', rec)
+  const autoEntry = { path: P, generation: genP, retry: 'auto', reason: 'removed-by-edit' }
+  await setPending('p', [autoEntry])
+  for (let i = 0; i < 2; i++) {
+    const { s, calls } = spied(strictStorage)
+    await editRequestCore(db, s, PLANNER, { requestId: 'p', fields: { projectName: `再編輯 ${i}` } })
+    assert.deepEqual(calls.remove, [], '沒有任何刪除請求')
+    assert.equal(await readObject(P), 'protected body')
+    assert.deepEqual((await getRequest('p')).pendingFinalCleanup, [autoEntry])
+  }
 })

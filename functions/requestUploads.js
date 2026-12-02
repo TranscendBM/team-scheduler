@@ -248,11 +248,15 @@ async function sweepPendingCopies(firestoreDb, storage, requestId) {
     const list = snap.data().pendingFinalCleanup
     if (!Array.isArray(list) || list.length === 0) return
     const referenced = pathsOf(snap.data().attachments)
+    // 待人工確認的附件(通不過嚴格驗證)牽涉到的候選路徑：auto 重試也不能刪(同一保護)，記錄原樣保留
+    const protectedPaths = new Set((Array.isArray(snap.data().attachments) ? snap.data().attachments : []).filter((a) => !resolveAttachmentPath(a, requestId)).flatMap(candidatePathsOf))
     const drop = new Set()
     const replace = new Map()
     for (const e of list) {
+      if (e && protectedPaths.has(e.path)) continue
       if (!e || !isFinalPath(requestId, e.path) || referenced.includes(e.path)) { if (e) drop.add(e.path); continue }
       if (e.retry !== 'auto' || !e.generation) continue
+      if (protectedPaths.has(e.path)) continue
       try {
         await removeExact(storage, e.path, e.generation)
         drop.add(e.path)
@@ -540,6 +544,18 @@ function trustedFinals(requestId, data, { includeReferenced, resolve }) {
   return m
 }
 
+// 從「無法通過嚴格驗證(待人工確認)」的附件紀錄辨認出的候選路徑：紀錄上的 storagePath，以及網址 /o/ 後面的路徑(不限 bucket、不驗證)。
+// **只能用來保護**(這些路徑上的物件不送刪除請求)，絕不能變成刪除依據。
+export function candidatePathsOf(attachment) {
+  const out = []
+  if (typeof attachment?.storagePath === 'string' && attachment.storagePath) out.push(attachment.storagePath)
+  try {
+    const m = new URL(String(attachment?.url)).pathname.match(/\/o\/([^/]+)$/)
+    if (m) out.push(decodeURIComponent(m[1]))
+  } catch { /* 網址解不開：沒有候選路徑，不猜 */ }
+  return out
+}
+
 // 清理這筆需求資料夾裡「有明確依據」的物件。data = 需求文件(或刪除前的快照)。
 // → { listed, deleted, failed(暫時性失敗，可重試), kept[{ path, reason, source? }] }(kept = 保留，需人工確認)
 //   kept[].referenced：這個物件是否仍被 data.attachments[] 引用(和「有沒有可信 generation」是兩件事：被引用但沒有可信版本、版本不符、manual 保護、暫時性失敗，都是「仍被引用而保留」)
@@ -549,13 +565,16 @@ function trustedFinals(requestId, data, { includeReferenced, resolve }) {
 //   無法解析的附件紀錄可能就對應其中某個物件，歸屬無法確認，不能視為可刪。
 //   resolve：(附件紀錄) → 路徑 | null。結案清理傳入 resolveAttachmentPath(跟 previewFile 同一套嚴格驗證)，分類、刪除授權、被引用判斷都用它；
 //   沒傳(取消、需求刪除觸發器)維持既有行為。
-export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false, firstLevel = 'all', resolve = null } = {}) {
+//   protectedPaths：Set，待人工確認的附件紀錄牽涉到的候選路徑；**優先於任何 evidence(包含同一路徑的 auto 待清理記錄與帶正確 generation 的附件紀錄)**：
+//   這些路徑上的物件一律不送刪除請求(kept，reason: attachment-conflict)。
+export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false, firstLevel = 'all', resolve = null, protectedPaths = new Set() } = {}) {
   const listed = (await storage.list(attachmentFolder(requestId))).map((o) => o.path)
   const evidence = trustedFinals(requestId, data, { includeReferenced, resolve })
   const referenced = new Set((Array.isArray(data?.attachments) ? data.attachments : []).map((a) => (resolve ? resolve(a) : attPath(a, requestId))).filter(Boolean))
   const manual = new Set((Array.isArray(data?.pendingFinalCleanup) ? data.pendingFinalCleanup : []).filter((e) => e && e.retry !== 'auto').map((e) => e.path))
   const res = { listed, deleted: [], failed: [], kept: [] }
   for (const path of listed) {
+    if (protectedPaths.has(path)) { res.kept.push({ path, reason: 'attachment-conflict', referenced: false }); continue }
     if (isTopLevelObject(requestId, path)) {
       if (firstLevel === 'referenced-only' && !referenced.has(path)) { res.kept.push({ path, reason: 'unconfirmed-ownership', referenced: false }); continue }
       try { await storage.remove(path); res.deleted.push(path) } catch { res.failed.push(path) }
@@ -588,7 +607,7 @@ async function reconcilePending(firestoreDb, requestId, res, snapshotData) {
   // 只有「清理開始前就已經記在文件上」而物件又不在列表裡的，才確定是物件已經沒了；清理期間才新記的紀錄不能因為「不在我的列表」就被移除
   const stale = new Set((Array.isArray(snapshotData?.pendingFinalCleanup) ? snapshotData.pendingFinalCleanup : []).filter((e) => e && !listed.has(e.path)).map((e) => e.path))
   // 仍被附件清單引用的不記待清理：引用本身就是保護(附件清單不會被清空)；只有沒被引用的孤兒才補記 manual
-  const keptFinals = new Map(res.kept.filter((k) => isFinalPath(requestId, k.path) && !k.referenced).map((k) => [k.path, k]))
+  const keptFinals = new Map(res.kept.filter((k) => isFinalPath(requestId, k.path) && !k.referenced && k.reason !== 'attachment-conflict').map((k) => [k.path, k]))
   await firestoreDb.runTransaction(async (tx) => {
     const snap = await tx.get(reqRef)
     if (!snap.exists) return
@@ -636,7 +655,9 @@ export async function purgeCompletedRequestFiles(firestoreDb, storage, requestId
     if (!p) unresolved.push(a)
     else resolvable.push({ a, p })
   }
-  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true, firstLevel: unresolved.length > 0 ? 'referenced-only' : 'all', resolve })
+  // 先建立保護清單，再決定哪些物件可刪：待人工確認的附件牽涉到的候選路徑，即使 auto 待清理記錄有可信且相符的 generation 也不刪
+  const protectedPaths = new Set(unresolved.flatMap(candidatePathsOf))
+  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true, firstLevel: unresolved.length > 0 ? 'referenced-only' : 'all', resolve, protectedPaths })
   await reconcilePending(firestoreDb, requestId, res, data)
   const listed = new Set(res.listed)
   const deleted = new Set(res.deleted)
