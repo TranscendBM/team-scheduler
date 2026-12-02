@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import Icon from '../components/Icon'
 import { useNavigate, useParams } from 'react-router-dom'
-import { collection, addDoc, updateDoc, getDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore'
+import { collection, addDoc, updateDoc, getDoc, deleteDoc, doc, serverTimestamp, runTransaction } from 'firebase/firestore'
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
 import { db, storage } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -9,7 +9,7 @@ import { REGIONS, DOC_TYPES, MAX_ATTACHMENT_MB, MAX_ATTACHMENT_COUNT } from '../
 import { attachmentKey, markRemoved, unmarkRemoved, keptAttachments, removedAttachments, commitWithDeferredDeletion } from '../utils/attachmentDraft'
 import { getSafeAttachmentUrl, resolveSafeAttachmentPath } from '../utils/attachmentUrl'
 import { URGENT_LEAD_DAYS, dateStr, toLocalDateStr, leadDays, isAutoUrgent } from '../utils/requestUrgency'
-import { createUploadTracker, uploadAttachments } from '../utils/requestUpload'
+import { createUploadTracker, uploadAttachments, submitNewRequest, safeStorageFileName, assertAttachmentsUnchanged, pendingUploadState } from '../utils/requestUpload'
 
 const MAX_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024
 const empty = { urgent: false, region: '', projectName: '', docTypes: [], dueDate: '', description: '' }
@@ -44,6 +44,9 @@ export default function RequestNewPage() {
       const r = snap.data()
       if (r.submittedBy !== email) { setBlocked('只能編輯自己送出的需求'); setLoading(false); return }
       if (r.status !== 'pending') { setBlocked('此需求已審核(已指派或駁回),無法再編輯。如需調整請聯絡主管。'); setLoading(false); return }
+      // 新需求的附件還沒存完(pendingAttachments > 0)：主管暫時不能審核。這裡不能存，不然會一直鎖著；
+      // 太久沒完成(關掉分頁或斷線)的話，在「我的需求」可以刪除這筆未完成的需求再重新送出。
+      if (pendingUploadState(r, Date.now()) !== 'none') { setBlocked('這筆需求的附件還沒上傳完成，暫時不能編輯。請回「我的需求」查看；如果是上次上傳中斷，可以刪除後重新送出。'); setLoading(false); return }
       setForm({
         urgent: !!r.urgent, region: r.region || '', projectName: r.projectName || '',
         docTypes: r.docTypes || [], dueDate: r.dueDate || '', description: r.description || '',
@@ -114,24 +117,13 @@ export default function RequestNewPage() {
     }))
   }
 
-  // 儲存檔名一律轉成安全 ASCII(Office 線上檢視器對空格/中文等 %-編碼字元會 file not found)
-  // 顯示名稱仍保留原檔名,使用者無感
-  function safeFileName(name, idx) {
-    const dot = name.lastIndexOf('.')
-    const base = dot > 0 ? name.slice(0, dot) : name
-    const ext = dot > 0 ? name.slice(dot).toLowerCase().replace(/[^a-z0-9.]/g, '') : ''
-    const safe = base.normalize('NFKD').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '')
-    const uniq = Date.now().toString(36) + idx
-    return `${safe || 'file'}-${uniq}${ext}`
-  }
-
   // 上傳這次選的檔案。tracker 記錄「這次真的寫進 Storage 的物件」(uploadBytes 一成功就記，早於取下載連結)，
   // 後面任何一步失敗都由呼叫端 tracker.cleanup() 一次清掉；編輯時原本就有的附件不在 tracker 裡，不會被刪到。
   function uploadFiles(requestId, tracker) {
     return uploadAttachments({
       files,
       tracker,
-      makePath: (file, i) => `attachments/${requestId}/${safeFileName(file.name, i)}`,
+      makePath: (file, i) => `attachments/${requestId}/${safeStorageFileName(file.name, i)}`,
       storageApi: {
         upload: (path, file) => uploadBytes(ref(storage, path), file),
         getUrl: (path) => getDownloadURL(ref(storage, path)),
@@ -168,77 +160,82 @@ export default function RequestNewPage() {
       dueDate: form.dueDate,
       description: form.description.trim(),
     }
-    let createdRequestId = null
     const toRemove = editId ? removedAttachments(existingAtts, removedKeys) : []
-    // 這次要上傳的檔案先有 tracker：requestId 確定之後才建立，所以用變數接
-    let tracker = null
-    try {
-      if (editId) {
-        // 編輯:上傳新附件 + 合併既有「保留」的附件(草稿裡標記移除的先不動 Storage)。
-        // commitWithDeferredDeletion 保證:Firestore 寫入沒成功，絕不會進到刪檔那一步。
-        tracker = createUploadTracker(editId, (path) => deleteObject(ref(storage, path)))
+    const newTracker = (id) => createUploadTracker(id, (path) => deleteObject(ref(storage, path)))
+
+    if (editId) {
+      // 編輯:上傳新附件 + 合併既有「保留」的附件(草稿裡標記移除的先不動 Storage)。
+      // commitWithDeferredDeletion 保證:Firestore 寫入沒成功，絕不會進到刪檔那一步。
+      const tracker = newTracker(editId)
+      try {
         const uploaded = await uploadFiles(editId, tracker)
         setUploadMsg('儲存中…')
         await commitWithDeferredDeletion(
-          () => updateDoc(doc(db, 'requests', editId), {
-            ...fields,
-            attachments: [...keptAttachments(existingAtts, removedKeys), ...uploaded],
-          }),
+          () => saveEdit(editId, { ...fields, attachments: [...keptAttachments(existingAtts, removedKeys), ...uploaded] }),
           () => deleteAttachmentFiles(toRemove, editId)
         )
-      } else {
-        // pendingAttachments = 還要上傳的檔案數：附件全部存好之前，主管/代理人不能核准或駁回(UI 與規則都擋)；
-        // 附件 metadata 寫回的同一次更新才會把它歸零。沒有附件的需求直接是 0，馬上可以審核。
-        const docRef = await addDoc(collection(db, 'requests'), {
-          ...fields,
-          attachments: [],
-          pendingAttachments: files.length,
-          submittedBy: email,
-          submittedByName: user?.displayName || email,
-          status: 'pending',
-          createdAt: serverTimestamp(),
-        })
-        createdRequestId = docRef.id
-        tracker = createUploadTracker(docRef.id, (path) => deleteObject(ref(storage, path)))
-        if (files.length > 0) {
-          const uploaded = await uploadFiles(docRef.id, tracker)
-          setUploadMsg('儲存中…')
-          await updateDoc(doc(db, 'requests', docRef.id), { attachments: uploaded, pendingAttachments: 0 })
-        }
-        createdRequestId = null // 全部成功，不需要回滾
-      }
-
-      setDone(true)
-      setTimeout(() => navigate('/my-requests'), 1200)
-    } catch (e) {
-      console.error(e)
-      // 檔案已經上傳、但後面(取連結、寫 Firestore)失敗:清掉這次剛上傳的所有檔案，避免孤兒檔案。
-      // tracker 只記這次上傳的物件，使用者標記移除的「舊」附件完全不動 —— Firestore 更新失敗代表它們仍然被引用中。
-      //
-      // 順序很重要，一定要先清 Storage、再刪 Firestore 文件、不能反過來:storage.rules 的刪除規則
-      // 要靠 firestore.get(requests/{requestId}) 去驗證「呼叫者是不是這筆需求的提交人、且狀態還是
-      // pending」才放行；如果先把 Firestore 文件刪了，Storage 規則就再也讀不到這筆需求，
-      // 之後任何人(包含這裡的清理)都無法通過擁有者驗證，會白白留下真正的孤兒檔案。
-      if (tracker) {
+        setDone(true)
+        setTimeout(() => navigate('/my-requests'), 1200)
+      } catch (e) {
+        console.error(e)
+        // 這次上傳的檔案全部清掉(tracker 只記這次上傳的，使用者標記移除的「舊」附件完全不動 —— Firestore 更新失敗代表它們仍然被引用中)
         const { failed } = await tracker.cleanup()
         if (failed.length > 0) console.error('回收上傳失敗的附件時發生錯誤(可能留下孤兒檔案)', failed)
+        setError('更新失敗：' + friendlyError(e))
+        setSaving(false)
+        setUploadMsg('')
       }
-      // 新需求的情況:request 文件已經建立、但後續步驟(上傳/寫入附件)失敗，把這個半成品文件刪掉，
-      // 避免使用者重試後在「我的需求」看到重複的空需求。firestore.rules 只允許提交人刪除
-      // 「自己、pending、attachments 為空」的需求 —— 這正是這個半成品文件在回滾當下唯一可能的狀態。
-      if (createdRequestId) {
-        try {
-          await deleteDoc(doc(db, 'requests', createdRequestId))
-        } catch (cleanupErr) {
-          console.error('清理失敗的半成品需求文件失敗', cleanupErr)
-          leftoverRef.current = createdRequestId // 下一次送出會先清掉它，不會再多建一筆
-        }
-      }
-      setError((editId ? '更新' : '送出') + '失敗：' + (e.code || e.message))
-      setSaving(false)
-      setUploadMsg('')
+      return
     }
+
+    // 新需求:先建立(pendingAttachments = 要上傳的檔數，附件存好之前主管/代理人不能審核)→ 上傳 → 寫回並歸零。
+    // 失敗收尾(先清 Storage、再刪需求文件，順序見 submitNewRequest 的說明)都在 submitNewRequest 裡。
+    const result = await submitNewRequest({
+      fileCount: files.length,
+      createRequest: async (pending) => (await addDoc(collection(db, 'requests'), {
+        ...fields,
+        attachments: [],
+        pendingAttachments: pending,
+        submittedBy: email,
+        submittedByName: user?.displayName || email,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      })).id,
+      removeRequest: (id) => deleteDoc(doc(db, 'requests', id)),
+      makeTracker: newTracker,
+      uploadAll: (id, tracker) => uploadFiles(id, tracker),
+      settle: (id, uploaded) => {
+        setUploadMsg('儲存中…')
+        return updateDoc(doc(db, 'requests', id), { attachments: uploaded, pendingAttachments: 0 })
+      },
+    })
+    if (result.ok) {
+      setDone(true)
+      setTimeout(() => navigate('/my-requests'), 1200)
+      return
+    }
+    console.error(result.error)
+    if (result.cleanupFailed.length > 0) console.error('回收上傳失敗的附件時發生錯誤(可能留下孤兒檔案)', result.cleanupFailed)
+    if (result.leftoverRequestId) {
+      console.error('清理失敗的半成品需求文件失敗')
+      leftoverRef.current = result.leftoverRequestId // 下一次送出會先清掉它，不會再多建一筆
+    }
+    setError('送出失敗：' + friendlyError(result.error))
+    setSaving(false)
+    setUploadMsg('')
   }
+
+  // 編輯存檔：在交易裡比對雲端現在的附件與這個分頁載入時的是否一樣，不一樣代表另一個視窗改過，放棄(呼叫端會清掉這次上傳的檔案)
+  async function saveEdit(id, data) {
+    const reqRef = doc(db, 'requests', id)
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(reqRef)
+      assertAttachmentsUnchanged(snap.exists() ? snap.data() : null, existingAtts)
+      tx.update(reqRef, data)
+    })
+  }
+
+  const friendlyError = (e) => (e?.code === 'attachments-changed' || e?.code === 'request-missing' ? e.message : (e?.code || e?.message))
 
   if (loading) return <div className="p-8 text-gray-500 text-sm">載入中…</div>
 

@@ -40,10 +40,9 @@ export const DOC_TYPES = ['DM', 'Poster', 'Display Board', 'BTO', '其他印刷�
 
 // 附件上限
 export const MAX_ATTACHMENT_MB = 10
-// 單一需求的附件數量上限。Firestore 規則(firestore.rules 的 isValidAttachments)有 10 筆的結構上限，但單次請求最多只能
-// 評估 1000 個運算式，提交人把附件 metadata 寫回需求那一步(update)實測最多只能通過 6 筆(原本的規則連 3 筆都過不了)。
-// 要提高上限需要重構規則(例如只驗證新增的元素)，在那之前 UI 先擋在 6 個，免得使用者傳完檔案才被擋。
-export const MAX_ATTACHMENT_COUNT = 6
+// 單一需求的附件數量上限，與 firestore.rules 的 isValidAttachments / pendingAttachments 上限(10)一致；
+// UI 先擋住，免得使用者傳完檔案才被規則拒絕。
+export const MAX_ATTACHMENT_COUNT = 10
 
 // 設計師工作列表的「進行中」狀態（§2.5）
 export const ACTIVE_STATUSES = ['assigned', 'in_progress', 'reviewing']

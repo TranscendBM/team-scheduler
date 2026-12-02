@@ -3,14 +3,16 @@ import Icon from '../components/Icon'
 import { useNavigate } from 'react-router-dom'
 import { useOpenSync } from '../utils/useOpenSync'
 import OpenMissingNotice from '../components/OpenMissingNotice'
-import { collection, query, where, onSnapshot } from 'firebase/firestore'
-import { db } from '../firebase'
+import { collection, query, where, onSnapshot, doc, deleteDoc } from 'firebase/firestore'
+import { ref, listAll, deleteObject } from 'firebase/storage'
+import { db, storage } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
 import { usePermissions } from '../contexts/PermissionsContext'
 import { useNotifications } from '../contexts/NotificationsContext'
 import { statusMeta } from '../utils/requestConstants'
 import { groupRequestsForList, sortByDueDate } from '../utils/requestActions'
 import { urgentInfo } from '../utils/requestUrgency'
+import { pendingUploadState } from '../utils/requestUpload'
 import RequestDetailModal from '../components/RequestDetailModal'
 import CountBadge from '../components/CountBadge'
 
@@ -41,6 +43,13 @@ export default function MyRequestsPage() {
   const [dueDateSort, setDueDateSort] = useState(null) // null | 'asc' | 'desc'
   const [detail, setDetail] = useState(null)
   const [completedOpen, setCompletedOpen] = useState(false) // 已結案區塊預設收起
+  // 附件沒上傳完的需求要隨時間從「上傳中」變成「已中斷」，所以這裡有一個定時更新的現在時間
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [actionErr, setActionErr] = useState('')
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 30000)
+    return () => clearInterval(t)
+  }, [])
 
   useEffect(() => {
     if (!email) return
@@ -80,6 +89,27 @@ export default function MyRequestsPage() {
   // 彈窗顯示的是即時資料(讓狀態變更即時反映)
   const detailLive = detail ? requests.find(r => r.id === detail.id) || detail : null
 
+  // 刪除附件沒上傳完成的需求(附件欄位一定是空的，firestore.rules 允許提交人刪除自己 pending 且沒有附件的需求)。
+  // 這個畫面只在「超過 10 分鐘仍沒完成」時才開放，避免刪掉另一個分頁還在上傳的需求。
+  async function discardUnfinished(r) {
+    if (!window.confirm('確定要刪除這筆未完成的需求嗎？刪除後需要重新送出。')) return
+    try {
+      // 先盡力清掉上傳到一半留下的檔案，再刪需求文件(順序不能反：storage.rules 要靠需求文件確認擁有者才放行刪除)；
+      // 列不出來或刪不掉都不擋後面的刪除，頂多留下孤兒檔案。
+      try {
+        const { items } = await listAll(ref(storage, `attachments/${r.id}`))
+        await Promise.allSettled(items.map((item) => deleteObject(item)))
+      } catch (e) {
+        console.warn('清理未完成需求殘留的檔案失敗(略過)', e)
+      }
+      await deleteDoc(doc(db, 'requests', r.id))
+      setDetail(null)
+      setActionErr('')
+    } catch (e) {
+      setActionErr('刪除失敗：' + (e.code || e.message))
+    }
+  }
+
   function RequestRow(r) {
     const meta = statusMeta(r.status)
     return (
@@ -95,7 +125,9 @@ export default function MyRequestsPage() {
             {r.region ? r.region + ' · ' : ''}{(r.docTypes || []).join('、') || ''} · 交期 {r.dueDate || '未指定'}
           </p>
         </div>
-        {r.status === 'pending' && <span className="text-xs text-blue-400">可編輯</span>}
+        {r.status === 'pending' && pendingUploadState(r, nowMs) === 'uploading' && <span className="text-xs text-amber-600">附件上傳中</span>}
+        {r.status === 'pending' && pendingUploadState(r, nowMs) === 'stale' && <span className="text-xs text-red-500">附件未完成</span>}
+        {r.status === 'pending' && pendingUploadState(r, nowMs) === 'none' && <span className="text-xs text-blue-400">可編輯</span>}
         <span className={`text-xs px-2 py-0.5 rounded-full ${meta.color}`}>{meta.label}</span>
       </button>
     )
@@ -174,8 +206,17 @@ export default function MyRequestsPage() {
         )}
       </div>
 
-      <RequestDetailModal r={detailLive} onClose={() => setDetail(null)}
-        actions={detailLive?.status === 'pending' ? (
+      <RequestDetailModal r={detailLive} onClose={() => { setDetail(null); setActionErr('') }}
+        actions={detailLive?.status === 'pending' && pendingUploadState(detailLive, nowMs) === 'uploading' ? (
+          <p className="text-sm text-amber-700">附件還在上傳中，上傳完成前主管無法審核，也暫時不能編輯。請先不要關閉送出需求的頁面。</p>
+        ) : detailLive?.status === 'pending' && pendingUploadState(detailLive, nowMs) === 'stale' ? (
+          <div className="space-y-2">
+            <p className="text-sm text-red-600">這筆需求的附件沒有上傳完成(可能是上傳到一半關閉了頁面或斷線)，主管無法審核。請刪除後重新送出。</p>
+            {actionErr && <p className="text-sm text-red-600">{actionErr}</p>}
+            <button onClick={() => discardUnfinished(detailLive)}
+              className="bg-red-600 text-white text-sm px-4 py-2 rounded-lg hover:bg-red-700">刪除這筆未完成的需求</button>
+          </div>
+        ) : detailLive?.status === 'pending' ? (
           <button onClick={() => navigate(`/request/edit/${detailLive.id}`)}
             className="bg-blue-600 text-white text-sm px-4 py-2 rounded-lg hover:bg-blue-700">
             ✎ 編輯需求

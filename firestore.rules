@@ -112,20 +112,25 @@ service cloud.firestore {
     //    本身就會超支)。這裡刻意犧牲這項檢查 —— 額外欄位不是安全漏洞(前端/Cloud Function 只會讀
     //    name/url/size/storagePath 這幾個已知欄位，不會信任或執行任何未知欄位)，只是資料整潔度
     //    考量，兩者衝突時選擇保留安全性更高的 storagePath↔requestId 綁定。
+    // 4) 函式參數(例如這裡的 a = atts[i]，atts = request.resource.data.attachments)是「每次被用到就重新計算」，
+    //    不是只算一次；let 綁定也一樣。所以成本主要來自「每個欄位被引用了幾次」：舊寫法每筆附件要取 11 次 a，
+    //    現在每個欄位只取一次——name、url 各用一個 matches() 同時檢查型別與長度(型別不符 matches 會求值出錯，
+    //    出錯一律視為不通過)，storagePath 用 get(key, 預設值) 讓「沒有 storagePath」自然通過同一個 matches()。
+    //    RE2 的重複次數上限是 1000，所以 url 的 1~2000 字寫成 {1,1000}.{0,1000}；(?s) 讓 . 也能比對換行。
+    //    storagePath 用 matches() 取代原本三次 split('/')，語意相同(attachments/{這個 id}/{單一檔名})；
+    //    requestId 要先是 [A-Za-z0-9_-]+(Firestore 自動 id 一定符合)才讓它進正規式，避免 id 內容被當成正規式語法。
+    //    實測(emulator)：新建 → 回填 10 筆附件通過，且把上限暫時放寬到 15 筆仍通過、16 筆才超限，
+    //    所以 10 筆有約 5 筆的餘裕；origin/main 的寫法 3 筆就超限。完整流程測試見 firestore.rules.test.js。
     function isValidAttachment(a, requestId) {
-      return a.name is string && a.name.size() > 0 && a.name.size() <= 300
-        && a.url is string && a.url.size() > 0 && a.url.size() <= 2000
-        && a.size is number && a.size > 0 && a.size <= 10485760
-        && (!('storagePath' in a) || (
-             a.storagePath is string
-             && a.storagePath.split('/').size() == 3
-             && a.storagePath.split('/')[0] == 'attachments'
-             && a.storagePath.split('/')[1] == requestId
-           ));
+      return a.name.matches('(?s).{1,300}')
+        && a.url.matches('(?s).{1,1000}.{0,1000}')
+        && a.size > 0 && a.size <= 10485760
+        && a.get('storagePath', 'attachments/' + requestId + '/x').matches('attachments/' + requestId + '/[^/]+');
     }
     // Firestore 規則語言不支援對 list 做逐一元素的迴圈驗證，只能在已知上限(10 筆)內逐一 index 檢查
     function isValidAttachments(atts, requestId) {
       return atts is list && atts.size() <= 10
+        && (atts.size() == 0 || requestId.matches('[A-Za-z0-9_-]+'))
         && (atts.size() < 1  || isValidAttachment(atts[0], requestId))
         && (atts.size() < 2  || isValidAttachment(atts[1], requestId))
         && (atts.size() < 3  || isValidAttachment(atts[2], requestId))

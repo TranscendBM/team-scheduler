@@ -184,3 +184,34 @@ function isValidAttachments(atts) {
 
 拿掉 `storagePath` 那段（回到只驗證 `name`/`url`/`size`）就是 L2，會通過；加回去就是
 L3，會撞到 1000-expression 上限。完整內容見 `l2-pass.rules` / `l3-fail.rules`。
+
+## 補充(發稿流程修正)：提交人「回填附件」那一步(update)的實測
+
+先前的實驗主要看 create。實際流程是「create(`attachments: []`) → 上傳 → update 寫回附件」，update 規則是同一個 `allow update` 裡好幾個 `||` 分支，
+每個被評估到的分支都耗同一份 1000 預算，所以附件驗證排在後面時，前面不相關的角色分支會先吃掉預算。
+
+用同一組環境(node v24.18.0 / firebase-tools 15.25.0 / 同一版 Firestore + Storage Emulator)，
+`scripts/measure-attachment-flow.mjs` 在 `215681d` 與修正後各跑一次(真的走 Storage 上傳)：
+
+| 情境 | 215681d | 修正後 |
+|---|---|---|
+| 新建 → 上傳 → 回填，成功的最多附件數 | 2(3 筆起 update 超限) | 10(11 筆在建立時被規則擋) |
+| 既有 N 筆附件的待審核需求，編輯/移除/替換 | 1 筆可以；3 筆起編輯與替換就失敗，6 筆起連移除也失敗 | 7~10 筆全部成功(10 筆時不能再新增是上限本身) |
+
+另外把規則的上限暫時放寬到 16 筆量餘裕：修正後 15 筆仍通過、16 筆才超限，所以 10 筆有約 5 筆的餘裕
+(這是 Emulator 的觀察，沒有在正式 Firestore 驗證，見上方「限制」)。
+
+有效的做法(依貢獻大小)：
+
+1. **減少「每筆附件取欄位的次數」**。函式參數(`a = atts[i]`、`atts = request.resource.data.attachments`)與 `let` 綁定都是
+   「每次被用到就重新計算」，不是只算一次(實測改成 `let` 沒有變便宜)。舊寫法每筆要取 `a` 11 次，現在每個欄位只取一次：
+   `name`、`url` 各用一個 `matches()` 同時檢查型別與長度(型別不符會求值出錯，出錯一律視為不通過)，
+   `storagePath` 用 `a.get('storagePath', 預設)`，讓沒有 storagePath 的附件自然通過同一個 `matches()`，
+   `size` 不再另外檢查 `is number`(字串/布林與數字比較會求值出錯而被擋)。
+2. `storagePath` 的 `split('/')` 三次改成一個 `matches('attachments/' + requestId + '/[^/]+')`，語意相同；
+   `requestId` 先確認是 `[A-Za-z0-9_-]+`(Firestore 自動 id 一定符合)才進正規式，所以 id 含其他字元的需求不能寫附件。
+3. 提交人分支排到 `allow update` 最前面，其他角色的分支只有它不成立時才會被評估。
+4. RE2 的重複次數上限是 1000，所以 url 的 1~2000 字寫成 `.{1,1000}.{0,1000}`；`(?s)` 讓 `.` 可以比對換行。
+
+沒有效果：把附件欄位綁成 `let`(重新計算)；單獨拿掉 `changedOnly` 或 `pendingAttachmentsMayChange()`(各只省一點)。
+行為邊界都有測試(`test/rules/firestore.rules.test.js` 的「附件完整流程」與「結構驗證」)。

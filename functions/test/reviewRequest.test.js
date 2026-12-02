@@ -116,6 +116,25 @@ test('核准：附件還沒存完(pendingAttachments > 0)不能核准，歸零�
   assert.equal((await getRequest('legacy')).status, 'assigned')
 })
 
+test('核准：代理人(有效期間內)也一樣，附件還沒存完不能核准，存完才可以', async () => {
+  const now = Date.now()
+  await delegation(now - 3600000, now + 3600000)
+  await putRequest('del-pending', { pendingAttachments: 3 })
+  await rejects(approve('del-pending', okForm(), DELEGATE, { nowMs: now }), 'failed-precondition', 'attachments-pending')
+  assert.equal((await getRequest('del-pending')).status, 'pending')
+  await db.collection('requests').doc('del-pending').update({ pendingAttachments: 0 })
+  await approve('del-pending', okForm(), DELEGATE, { nowMs: now })
+  assert.equal((await getRequest('del-pending')).status, 'assigned')
+})
+
+test('核准：pendingAttachments 不是 0 的任何值(含字串、負數、小數)一律視為還沒存完，不放行', async () => {
+  for (const [i, bad] of [1, 10, -1, 1.5, '0', '2', true].entries()) {
+    await putRequest(`odd-${i}`, { pendingAttachments: bad })
+    await rejects(approve(`odd-${i}`, okForm()), 'failed-precondition', 'attachments-pending')
+    assert.equal((await getRequest(`odd-${i}`)).status, 'pending')
+  }
+})
+
 test('核准：已經不是待審核(已核准、已駁回)不能再核准，找不到需求也擋', async () => {
   await putRequest('done', { status: 'assigned' })
   await rejects(approve('done', okForm()), 'failed-precondition')
