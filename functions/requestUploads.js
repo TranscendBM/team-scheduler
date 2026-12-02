@@ -37,6 +37,7 @@ import { randomUUID } from 'node:crypto'
 import { HttpsError } from 'firebase-functions/v2/https'
 import { FieldValue } from 'firebase-admin/firestore'
 import { attachmentLockState, isValidDateString, MAX_ATTACHMENTS } from './requestReview.js'
+import { resolveAttachmentPath, diagnoseAttachment } from './attachmentPaths.js'
 
 const FILE_RE = /^[A-Za-z0-9._-]{1,200}$/
 const MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -524,11 +525,13 @@ const isTopLevelObject = (requestId, path) => { const p = String(path).split('/'
 const isTrustedGeneration = (g) => typeof g === 'string' && /^[0-9]+$/.test(g)
 
 // 可信的 final/ 版本：路徑 → { generation, source }。includeReferenced：已發布的附件(attachments[])也算(需求被刪除、結案後清理才用；取消時附件一定是空的)。
-function trustedFinals(requestId, data, { includeReferenced }) {
+function trustedFinals(requestId, data, { includeReferenced, resolve }) {
   const m = new Map()
   if (includeReferenced) {
     for (const a of Array.isArray(data?.attachments) ? data.attachments : []) {
-      if (a && isFinalPath(requestId, a.storagePath) && isTrustedGeneration(a.generation)) m.set(a.storagePath, { generation: a.generation, source: 'attachment' })
+      // 有注入 resolve(結案清理)時，只有通過嚴格驗證的附件紀錄才算數；未驗證的 final/ 紀錄與它的 generation 不能當刪除依據
+      const p = resolve ? resolve(a) : a?.storagePath
+      if (a && isFinalPath(requestId, p) && isTrustedGeneration(a.generation)) m.set(p, { generation: a.generation, source: 'attachment' })
     }
   }
   for (const e of Array.isArray(data?.pendingFinalCleanup) ? data.pendingFinalCleanup : []) {
@@ -544,10 +547,12 @@ function trustedFinals(requestId, data, { includeReferenced }) {
 //   firstLevel：'all'(預設，既有行為：資料夾第一層的物件全部照路徑刪)；'referenced-only'(結案清理遇到無法解析路徑的附件時用)：
 //   第一層物件只有「被路徑可安全解析的附件紀錄對應到」的才刪，其餘一律不送刪除(kept，reason: unconfirmed-ownership)——
 //   無法解析的附件紀錄可能就對應其中某個物件，歸屬無法確認，不能視為可刪。
-export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false, firstLevel = 'all' } = {}) {
+//   resolve：(附件紀錄) → 路徑 | null。結案清理傳入 resolveAttachmentPath(跟 previewFile 同一套嚴格驗證)，分類、刪除授權、被引用判斷都用它；
+//   沒傳(取消、需求刪除觸發器)維持既有行為。
+export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false, firstLevel = 'all', resolve = null } = {}) {
   const listed = (await storage.list(attachmentFolder(requestId))).map((o) => o.path)
-  const evidence = trustedFinals(requestId, data, { includeReferenced })
-  const referenced = new Set((Array.isArray(data?.attachments) ? data.attachments : []).map((a) => attPath(a, requestId)).filter(Boolean))
+  const evidence = trustedFinals(requestId, data, { includeReferenced, resolve })
+  const referenced = new Set((Array.isArray(data?.attachments) ? data.attachments : []).map((a) => (resolve ? resolve(a) : attPath(a, requestId))).filter(Boolean))
   const manual = new Set((Array.isArray(data?.pendingFinalCleanup) ? data.pendingFinalCleanup : []).filter((e) => e && e.retry !== 'auto').map((e) => e.path))
   const res = { listed, deleted: [], failed: [], kept: [] }
   for (const path of listed) {
@@ -619,15 +624,19 @@ export async function purgeDeletedRequestFiles(storage, requestId, data) {
 // 第一層物件只刪「被可解析的附件紀錄對應到」的；其餘第一層物件(包含無法確認歸屬的舊檔)**一律不送刪除請求**——首次、重跑、故障解除之後都一樣，
 // 不靠猜測路徑、URL 或目前的 generation 決定可刪。(只影響結案清理；取消、編輯移除、需求刪除觸發器不變。)
 export async function purgeCompletedRequestFiles(firestoreDb, storage, requestId, data) {
+  // 分類、刪除授權、結果回寫**全部用同一份嚴格驗證結果**(resolveAttachmentPath，跟 previewFile 同一套)：
+  // https + 受信任 Storage 主機 + 本專案 bucket + 路徑屬於這筆需求 + storagePath(若有)必須與網址解出的路徑完全一致。
+  // 通不過的(包含網址與 storagePath 不一致、指向其他 bucket)一律是 unresolved，不任選其一來刪，也不把它的 final/ 紀錄與 generation 當刪除依據。
+  const resolve = (a) => resolveAttachmentPath(a, requestId)
   const settled = []
   const unresolved = []
   const resolvable = []
   for (const a of Array.isArray(data?.attachments) ? data.attachments : []) {
-    const p = attPath(a, requestId)
+    const p = resolve(a)
     if (!p) unresolved.push(a)
     else resolvable.push({ a, p })
   }
-  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true, firstLevel: unresolved.length > 0 ? 'referenced-only' : 'all' })
+  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true, firstLevel: unresolved.length > 0 ? 'referenced-only' : 'all', resolve })
   await reconcilePending(firestoreDb, requestId, res, data)
   const listed = new Set(res.listed)
   const deleted = new Set(res.deleted)
@@ -641,8 +650,9 @@ export async function purgeCompletedRequestFiles(firestoreDb, storage, requestId
 // 以紀錄內容去重，重跑不會累積；紀錄對應的附件已不在清單裡(人工處理過)就自動移除。
 // → { removed(移除幾筆紀錄), remaining(還剩幾筆), purged(是否清空並標記), unresolved(待人工確認幾筆) }
 const attachmentKey = (a) => `${a?.storagePath ?? ''}|${a?.generation ?? ''}|${a?.url ?? ''}|${a?.name ?? ''}`
-const reviewEntry = (a) => ({
+const reviewEntry = (a, detail) => ({
   reason: 'unresolved-attachment-path',
+  detail,
   name: typeof a?.name === 'string' ? a.name : null,
   storagePath: typeof a?.storagePath === 'string' ? a.storagePath : null,
   generation: typeof a?.generation === 'string' ? a.generation : null,
@@ -664,7 +674,7 @@ export async function settlePurgedAttachments(firestoreDb, requestId, settledAtt
     // 人工確認紀錄：目前清單裡仍存在、而且這次(或之前)確認路徑無法解析的附件
     const presentKeys = new Set(remaining.map(attachmentKey))
     const reviews = new Map((Array.isArray(cur.attachmentPurgeReview) ? cur.attachmentPurgeReview : []).filter((e) => e && presentKeys.has(reviewKey(e))).map((e) => [reviewKey(e), e]))
-    for (const a of unresolvedList) { if (presentKeys.has(attachmentKey(a))) reviews.set(attachmentKey(a), reviewEntry(a)) }
+    for (const a of unresolvedList) { if (presentKeys.has(attachmentKey(a))) reviews.set(attachmentKey(a), reviewEntry(a, diagnoseAttachment(a, requestId))) }
     const nextReviews = [...reviews.values()]
     const patch = {}
     if (remaining.length === 0) {

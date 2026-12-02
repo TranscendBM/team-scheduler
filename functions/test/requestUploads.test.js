@@ -1711,3 +1711,104 @@ test('結案清理：只有路徑無法解析的附件 → 永遠不標記已清
   assert.equal(r.attachmentsPurgedAt, undefined)
   assert.equal(r.attachmentPurgeReview.length, 1)
 })
+
+// ── 結案清理與預覽共用嚴格驗證(resolveAttachmentPath)：URL 與 storagePath 不一致、URL 指向其他 bucket 的紀錄一律保留，不送刪除 ─────────────────
+// 分類、刪除授權、結果回寫都用同一份驗證結果：通不過的附件→待人工確認(attachmentPurgeReview 記原因)，原檔、原紀錄與 URL 都不動；
+// 同筆其他通過驗證的附件仍逐檔清理。這兩個案例都不會連線到 URL 指向的 bucket(測試只對本地 Emulator 的 bucket 發請求)。
+const putWithToken = async (path, body, token) => {
+  await putObject(path, body)
+  await bucket().file(path).setMetadata({ metadata: { firebaseStorageDownloadTokens: token } })
+}
+const urlFor = (bucketName, path, token) => `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodeURIComponent(path)}?alt=media&token=${token}`
+const addAttachmentRecord = (id, rec) => db.collection('requests').doc(id).update({ attachments: FieldValue.arrayUnion(rec) })
+
+test('結案清理(嚴格驗證)：URL 與 storagePath 指向不同物件 → 兩個候選物件都不送刪除、原紀錄與 URL 不變、人工確認一筆；首次與重跑都一樣；同筆合法的 final/ 附件仍被清掉', async () => {
+  const snap = await completedRequest('r', 1)
+  const [A] = snap.attachments
+  const X = 'attachments/r/candidate-x.pdf'
+  const Y = 'attachments/r/candidate-y.pdf'
+  await putWithToken(X, 'content of X', 'tok-x')
+  await putWithToken(Y, 'content of Y', 'tok-y')
+  const rec = { name: '不一致.pdf', url: urlFor(bucket().name, Y, 'tok-y'), size: 12, storagePath: X } // storagePath → X，URL → Y
+  await addAttachmentRecord('r', rec)
+  await completeLongAgo('r')
+
+  for (let i = 0; i < 3; i++) {
+    const { s, calls } = spied(strictStorage)
+    const out = await runCleanupOldAttachments({ firestoreDb: db, storage: s })
+    assert.equal(out.cleaned, 0, `第 ${i + 1} 輪不回報清理完成`)
+    assert.ok(!calls.remove.some((c) => c.path === X || c.path === Y), `第 ${i + 1} 輪沒有對 X 或 Y 送出刪除請求`)
+    if (i === 0) assert.deepEqual(finalRemoves(calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[A.storagePath, A.generation]], '合法的 final/ 附件 A 帶原 generation 清掉')
+    else assert.deepEqual(calls.remove, [], '重跑沒有任何刪除請求')
+    const r = await getRequest('r')
+    assert.deepEqual(r.attachments, [rec], '只移除 A 的紀錄；不一致的原紀錄與 URL 完全不變')
+    assert.equal(r.attachmentPurgeReview.length, 1, '人工確認紀錄不重複')
+    assert.equal(r.attachmentPurgeReview[0].reason, 'unresolved-attachment-path')
+    assert.equal(r.attachmentPurgeReview[0].detail, 'url-storagepath-mismatch')
+    assert.equal(r.attachmentsPurgedAt, undefined)
+    assert.equal(await readObject(X), 'content of X')
+    assert.equal(await readObject(Y), 'content of Y')
+    const dl = await download(rec.url)
+    assert.equal(dl.status, 200)
+    assert.equal(dl.body, 'content of Y', '原 URL 仍可下載')
+  }
+  assert.ok(!(await objectsOf('r')).includes(A.storagePath))
+})
+
+test('結案清理(嚴格驗證)：舊附件只有 URL 且 URL 指向其他 bucket → 不會只憑 URL 裡的路徑刪掉本地 bucket 的同路徑物件；原紀錄與 URL 不變；首次與重跑都沒有刪除請求；同筆合法附件仍被清掉', async () => {
+  const snap = await completedRequest('r', 1)
+  const [A] = snap.attachments
+  const samePath = 'attachments/r/old-legacy.pdf'
+  await putWithToken(samePath, 'local bucket object with the same path', 'local-token') // 本地測試 bucket 的同路徑物件
+  const rec = { name: '舊附件.pdf', url: urlFor('some-other-project.appspot.com', samePath, 'other-token'), size: 10 } // 沒有 storagePath，URL 指向別的 bucket
+  await addAttachmentRecord('r', rec)
+  await completeLongAgo('r')
+
+  for (let i = 0; i < 3; i++) {
+    const { s, calls } = spied(strictStorage)
+    const out = await runCleanupOldAttachments({ firestoreDb: db, storage: s })
+    assert.equal(out.cleaned, 0)
+    assert.ok(!calls.remove.some((c) => c.path === samePath), `第 ${i + 1} 輪沒有對本地同路徑物件送出刪除請求`)
+    if (i === 0) assert.deepEqual(finalRemoves(calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[A.storagePath, A.generation]])
+    else assert.deepEqual(calls.remove, [])
+    const r = await getRequest('r')
+    assert.deepEqual(r.attachments, [rec], '原紀錄與 URL 不變')
+    assert.equal(r.attachmentPurgeReview.length, 1)
+    assert.equal(r.attachmentPurgeReview[0].detail, 'bucket-mismatch')
+    assert.equal(r.attachmentsPurgedAt, undefined)
+    assert.equal(await readObject(samePath), 'local bucket object with the same path')
+    const local = await download(urlFor(bucket().name, samePath, 'local-token')) // 只對本地 Emulator 發請求
+    assert.equal(local.status, 200)
+  }
+})
+
+test('結案清理(嚴格驗證)：未通過驗證的 final/ 紀錄(URL 指向其他 bucket)，它的 generation 不能當刪除依據 → final/ 物件保留、不送刪除', async () => {
+  const snap = await completedRequest('r', 1)
+  const [A] = snap.attachments
+  const forged = { ...A, url: urlFor('some-other-project.appspot.com', A.storagePath, 'whatever') }
+  await db.collection('requests').doc('r').update({ attachments: [forged] })
+  await completeLongAgo('r')
+  const { s, calls } = spied(strictStorage)
+  assert.equal((await runCleanupOldAttachments({ firestoreDb: db, storage: s })).cleaned, 0)
+  assert.deepEqual(calls.remove, [], '沒有任何刪除請求')
+  assert.ok((await objectsOf('r')).includes(A.storagePath))
+  const r = await getRequest('r')
+  assert.deepEqual(r.attachments, [forged])
+  assert.equal(r.attachmentPurgeReview[0].detail, 'bucket-mismatch')
+  assert.equal(r.attachmentsPurgedAt, undefined)
+})
+
+test('結案清理(嚴格驗證)：沒有 storagePath、但 URL 通過驗證的合法舊附件 → 仍可用驗證過的 URL 路徑清理並移除紀錄', async () => {
+  await putRequest('r', { pendingAttachments: 0 })
+  const p = 'attachments/r/legit-legacy.pdf'
+  await putWithToken(p, 'legit legacy', 'legacy-tok')
+  await addAttachmentRecord('r', { name: '合法舊附件.pdf', url: urlFor(bucket().name, p, 'legacy-tok'), size: 12 })
+  await completeLongAgo('r')
+  const { s, calls } = spied(strictStorage)
+  assert.equal((await runCleanupOldAttachments({ firestoreDb: db, storage: s })).cleaned, 1)
+  assert.deepEqual(calls.remove.map((c) => c.path), [p])
+  const r = await getRequest('r')
+  assert.deepEqual(r.attachments, [])
+  assert.ok(r.attachmentsPurgedAt)
+  assert.equal(r.attachmentPurgeReview, undefined)
+})
