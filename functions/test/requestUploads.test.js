@@ -1647,47 +1647,53 @@ const LONG_NAME = `${'L'.repeat(210)}.pdf`
 async function addLongNameLegacy(id) {
   const path = `attachments/${id}/${LONG_NAME}`
   await putObject(path, 'legacy long-name content')
+  await bucket().file(path).setMetadata({ metadata: { firebaseStorageDownloadTokens: 'legacy-token' } }) // 有效的下載 token
   const rec = { name: '舊附件.pdf', url: `https://firebasestorage.googleapis.com/v0/b/${bucket().name}/o/${encodeURIComponent(path)}?alt=media&token=legacy-token`, size: 25, storagePath: path }
   await db.collection('requests').doc(id).update({ attachments: FieldValue.arrayUnion(rec) })
   return { path, rec }
 }
 
-test('結案清理：路徑無法解析的舊附件(物件存在、刪除回 503) → 原紀錄與 URL 完全不變、記人工確認原因、不標記已清理；同筆的正常附件仍照常清掉；重跑不累積', async () => {
+test('結案清理(先分類再刪除)：路徑無法解析的舊附件 → 任何一輪都不對它送刪除請求(連 503 的故障注入都不會被觸發)；原 URL 仍回 200；原紀錄不變、人工確認紀錄始終一筆、不標記；同筆正常 final/ 附件首次就被安全移除', async () => {
   const snap = await completedRequest('r', 1)
   const [A] = snap.attachments
   const { path, rec } = await addLongNameLegacy('r')
   await completeLongAgo('r')
   assert.ok((await objectsOf('r')).includes(path), '物件確實存在、列得出來')
+  const dl0 = await download(rec.url)
+  assert.equal(dl0.status, 200, '清理前：Firestore 保存的原 URL 可下載')
+  assert.equal(dl0.body, 'legacy long-name content')
 
-  // 第一次：該物件刪除回 503
-  const first = spied(failPaths(strictStorage, [path], err503))
+  // 首次：對舊檔的刪除注入 503——修正後根本不會提出該請求
+  let faultHits = 0
+  const faulty = { ...strictStorage, remove: async (p, o) => { if (p === path) { faultHits++; throw err503() } return strictStorage.remove(p, o) } }
+  const first = spied(faulty)
   const out1 = await runCleanupOldAttachments({ firestoreDb: db, storage: first.s })
-  assert.equal(out1.cleaned, 0, '沒有回報清理完成')
-  assert.ok(first.calls.remove.some((c) => c.path === path), '確實走到 503 的刪除失敗分支')
-  assert.ok((await objectsOf('r')).includes(path), '物件仍在')
+  assert.equal(out1.cleaned, 0)
+  assert.equal(faultHits, 0, '503 的故障注入從未被觸發：沒有對舊檔提出刪除請求')
+  assert.ok(!first.calls.remove.some((c) => c.path === path))
+  assert.deepEqual(finalRemoves(first.calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[A.storagePath, A.generation]], '正常的 final/ 附件 A 帶原 generation 刪除')
+  assert.ok(!(await objectsOf('r')).includes(A.storagePath))
   let r = await getRequest('r')
-  assert.deepEqual(r.attachments, [rec], '原附件紀錄與 URL 完全不變；正常的 A 已移除紀錄')
+  assert.deepEqual(r.attachments, [rec], '只移除 A 的紀錄；舊附件原紀錄不變')
+  assert.equal(r.attachmentPurgeReview.length, 1)
+  assert.equal(r.attachmentPurgeReview[0].reason, 'unresolved-attachment-path')
   assert.equal(r.attachmentsPurgedAt, undefined)
-  assert.deepEqual(r.attachmentPurgeReview, [{ reason: 'unresolved-attachment-path', name: rec.name, storagePath: rec.storagePath, generation: null, url: rec.url }])
-  assert.ok(!(await objectsOf('r')).includes(A.storagePath), '正常附件 A 的物件已刪(帶 generation)')
-  assert.deepEqual(finalRemoves(first.calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[A.storagePath, A.generation]])
-  // 人工處理紀錄不是自動刪除的依據：沒有任何針對「紀錄上的路徑」之外的猜測，final/ 刪除都帶 generation
-  assert.ok(first.calls.remove.every((c) => !c.path.includes('/final/') || c.opts?.ifGenerationMatch))
 
-  // 重跑兩次：紀錄不累積、原紀錄不被移除、仍不標記
-  for (let i = 0; i < 2; i++) {
+  // 移除故障注入，重跑三次：任何一輪都沒有對舊檔送刪除請求
+  const review = r.attachmentPurgeReview
+  for (let i = 0; i < 3; i++) {
     const again = spied(strictStorage)
     assert.equal((await runCleanupOldAttachments({ firestoreDb: db, storage: again.s })).cleaned, 0)
+    assert.deepEqual(again.calls.remove, [], `第 ${i + 2} 輪沒有任何刪除請求(舊檔不刪；A 已處理過)`)
     r = await getRequest('r')
-    assert.deepEqual(r.attachments, [rec])
-    assert.equal(r.attachmentPurgeReview.length, 1, '重跑不會新增重複的人工處理紀錄')
+    assert.deepEqual(r.attachments, [rec], '原附件紀錄不變')
+    assert.deepEqual(r.attachmentPurgeReview, review, '人工確認紀錄始終只有同一筆，沒有重複')
     assert.equal(r.attachmentsPurgedAt, undefined)
+    assert.ok((await objectsOf('r')).includes(path), '舊檔仍在')
+    const dl = await download(rec.url)
+    assert.equal(dl.status, 200, '原 URL 仍可下載')
+    assert.equal(dl.body, 'legacy long-name content', '內容不變')
   }
-  // 重跑時第一層物件已被依列表清掉(照既有行為)，但「無法解析」不等於「已清理」：紀錄與人工確認仍在
-  assert.ok(!(await objectsOf('r')).includes(path))
-  r = await getRequest('r')
-  assert.deepEqual(r.attachments, [rec])
-  assert.equal(r.attachmentPurgeReview[0].reason, 'unresolved-attachment-path')
 })
 
 test('結案清理：只有路徑無法解析的附件 → 永遠不標記已清理，紀錄與 URL 原封不動，人工處理紀錄只有一筆', async () => {
@@ -1695,9 +1701,11 @@ test('結案清理：只有路徑無法解析的附件 → 永遠不標記已清
   const { rec } = await addLongNameLegacy('r')
   await completeLongAgo('r')
   for (let i = 0; i < 3; i++) {
-    const { s } = spied(failPaths(strictStorage, [rec.storagePath], err503))
+    const { s, calls } = spied(failPaths(strictStorage, [rec.storagePath], err503))
     assert.equal((await runCleanupOldAttachments({ firestoreDb: db, storage: s })).cleaned, 0)
+    assert.deepEqual(calls.remove, [], '沒有對任何物件送出刪除請求')
   }
+  assert.ok((await objectsOf('r')).includes(rec.storagePath), '舊檔仍在')
   const r = await getRequest('r')
   assert.deepEqual(r.attachments, [rec])
   assert.equal(r.attachmentsPurgedAt, undefined)

@@ -541,7 +541,10 @@ function trustedFinals(requestId, data, { includeReferenced }) {
 // → { listed, deleted, failed(暫時性失敗，可重試), kept[{ path, reason, source? }] }(kept = 保留，需人工確認)
 //   kept[].referenced：這個物件是否仍被 data.attachments[] 引用(和「有沒有可信 generation」是兩件事：被引用但沒有可信版本、版本不符、manual 保護、暫時性失敗，都是「仍被引用而保留」)
 //   記錄是 manual(或舊格式)的路徑一律受保護：就算附件紀錄上有 generation 也不刪。
-export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false } = {}) {
+//   firstLevel：'all'(預設，既有行為：資料夾第一層的物件全部照路徑刪)；'referenced-only'(結案清理遇到無法解析路徑的附件時用)：
+//   第一層物件只有「被路徑可安全解析的附件紀錄對應到」的才刪，其餘一律不送刪除(kept，reason: unconfirmed-ownership)——
+//   無法解析的附件紀錄可能就對應其中某個物件，歸屬無法確認，不能視為可刪。
+export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false, firstLevel = 'all' } = {}) {
   const listed = (await storage.list(attachmentFolder(requestId))).map((o) => o.path)
   const evidence = trustedFinals(requestId, data, { includeReferenced })
   const referenced = new Set((Array.isArray(data?.attachments) ? data.attachments : []).map((a) => attPath(a, requestId)).filter(Boolean))
@@ -549,6 +552,7 @@ export async function clearRequestObjects(storage, requestId, data, { includeRef
   const res = { listed, deleted: [], failed: [], kept: [] }
   for (const path of listed) {
     if (isTopLevelObject(requestId, path)) {
+      if (firstLevel === 'referenced-only' && !referenced.has(path)) { res.kept.push({ path, reason: 'unconfirmed-ownership', referenced: false }); continue }
       try { await storage.remove(path); res.deleted.push(path) } catch { res.failed.push(path) }
     } else if (isFinalPath(requestId, path)) {
       const isRef = referenced.has(path)
@@ -611,18 +615,23 @@ export async function purgeDeletedRequestFiles(storage, requestId, data) {
 //   **無法解析路徑不等於物件不存在**，所以不放進 settled：原紀錄與 URL 原封不動，整筆不會標記已清理，交給人工確認。
 //   不猜測路徑或 generation，也不用不可信的 URL 組出刪除目標(第一層的物件仍照既有行為依「資料夾列表」的路徑清理，那不是從這筆紀錄推出來的)。
 // 「是否仍被引用」與「有沒有可信 generation」分開判斷；沒被引用的孤兒 final/ 另外記為 manual，不影響附件紀錄。
+// **先分類、再刪除**：在送出任何刪除請求之前，先把附件紀錄分成「路徑可安全解析」與「無法解析」。只要有無法解析的附件，
+// 第一層物件只刪「被可解析的附件紀錄對應到」的；其餘第一層物件(包含無法確認歸屬的舊檔)**一律不送刪除請求**——首次、重跑、故障解除之後都一樣，
+// 不靠猜測路徑、URL 或目前的 generation 決定可刪。(只影響結案清理；取消、編輯移除、需求刪除觸發器不變。)
 export async function purgeCompletedRequestFiles(firestoreDb, storage, requestId, data) {
-  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true })
-  await reconcilePending(firestoreDb, requestId, res, data)
-  const listed = new Set(res.listed)
-  const deleted = new Set(res.deleted)
   const settled = []
   const unresolved = []
+  const resolvable = []
   for (const a of Array.isArray(data?.attachments) ? data.attachments : []) {
     const p = attPath(a, requestId)
     if (!p) unresolved.push(a)
-    else if (deleted.has(p) || !listed.has(p)) settled.push(a)
+    else resolvable.push({ a, p })
   }
+  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true, firstLevel: unresolved.length > 0 ? 'referenced-only' : 'all' })
+  await reconcilePending(firestoreDb, requestId, res, data)
+  const listed = new Set(res.listed)
+  const deleted = new Set(res.deleted)
+  for (const { a, p } of resolvable) { if (deleted.has(p) || !listed.has(p)) settled.push(a) }
   return { ...res, settled, unresolved }
 }
 
