@@ -135,3 +135,35 @@ test('寄信本身失敗：照原本行為往外丟錯(讓平台重試)，而且
   await assert.rejects(notice([A], { factory }), /smtp down/)
   assert.equal(closed, 1)
 })
+
+// ── 附件連結：發稿與改派通知(寄信用 mock)都要能為後端複本 attachments/{id}/final/{...} 產生合法連結 ─────────────────
+// 215681d 的通知函式只認 attachments/{id}/{檔名}，會把複本附件顯示成「連結無效」，所以回滾時不能把 notifyOnAssign / notifyOnReassign 退回基準版。
+const BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
+const urlFor = (path, token = 'tok123') => `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(path)}?alt=media&token=${token}`
+const att = (name, path) => ({ name, url: urlFor(path), size: 10, storagePath: path })
+
+for (const kind of ['assign', 'reassign']) {
+  test(`通知(${kind})：舊路徑與後端複本(final/，含 opId 命名)的附件都產生可點的連結；別筆需求、錯誤路徑的附件顯示「連結無效」`, async () => {
+    const mail = mockMailer()
+    const attachments = [
+      att('舊附件.pdf', 'attachments/req1/old-1.pdf'),
+      att('新附件.pdf', 'attachments/req1/final/0a1b2c3d4e5f-0-new-file.pdf'),
+      att('別筆需求.pdf', 'attachments/other-req/final/0a1b2c3d4e5f-0-x.pdf'),
+      att('多一層.pdf', 'attachments/req1/final/sub/x.pdf'),
+      { name: '網址被竄改.pdf', url: 'https://evil.example/x.pdf', storagePath: 'attachments/req1/final/ok.pdf' },
+    ]
+    const extra = kind === 'assign' ? {} : { subject: '[設計需求] Proj（指派異動）', changeLabels: ['指派異動'] }
+    const res = await notice([A], mail, { kind, after: after([A], { attachments }), ...extra })
+    assert.equal(res.sent, true)
+    const html = mail.sent[0].html
+    const link = (label) => new RegExp(`<a href="[^"]+"[^>]*>📄 ${label}</a>`)
+    assert.match(html, link('舊附件\.pdf'))
+    assert.match(html, link('新附件\.pdf'))
+    assert.ok(html.includes(encodeURIComponent('attachments/req1/final/0a1b2c3d4e5f-0-new-file.pdf')), '連結指向 final/ 複本')
+    for (const label of ['別筆需求\.pdf', '多一層\.pdf', '網址被竄改\.pdf']) {
+      assert.doesNotMatch(html, link(label))
+      assert.match(html, new RegExp(`📄 ${label}</span>|📄 ${label}（連結無效）`))
+    }
+    assert.ok(html.includes('連結無效'))
+  })
+}

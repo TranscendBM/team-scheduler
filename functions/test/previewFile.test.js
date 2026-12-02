@@ -130,3 +130,15 @@ test('整合情境：previewFile 實際用的判斷順序 —— extractDownload
   assert.equal(isValidPreviewToken(extractDownloadToken(url), FULL_TOKEN[0]), false)
   assert.equal(isValidPreviewToken(extractDownloadToken('not a url'), CORRECT_12), false)
 })
+
+test('resolveAttachmentPath：後端複本(final/，含 opId 命名)的附件可以預覽；綁定這筆需求，其他需求、多一層、storagePath 與網址不一致都拒絕', () => {
+  const BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
+  const url = (p) => `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(p)}?alt=media&token=t`
+  const good = 'attachments/docA/final/0a1b2c3d4e5f-0-file.pdf'
+  assert.equal(resolveAttachmentPath({ url: url(good), storagePath: good }, 'docA'), good)
+  assert.equal(resolveAttachmentPath({ url: url(good), storagePath: good }, 'docB'), null)
+  const other = 'attachments/docA/final/ffffffffffff-0-file.pdf'
+  assert.equal(resolveAttachmentPath({ url: url(good), storagePath: other }, 'docA'), null) // 網址指向的複本與 storagePath 不一致
+  const deep = 'attachments/docA/final/sub/f.pdf'
+  assert.equal(resolveAttachmentPath({ url: url(deep), storagePath: deep }, 'docA'), null)
+})

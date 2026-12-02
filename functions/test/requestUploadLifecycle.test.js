@@ -249,8 +249,9 @@ test('編輯(真實規則)：客戶端上傳新檔案後呼叫後端編輯 —�
   await editRequestCore(adminDb, storage, SUBMITTER, { requestId: r.id, fields: { projectName: '編輯後' }, attachments: { expected: loaded, remove: loaded, add: [{ name: '新.pdf', storagePath: `attachments/${r.id}/add-1.pdf` }] } })
   const after = await adminRead(r.id)
   assert.equal(after.projectName, '編輯後')
-  assert.deepEqual(after.attachments.map((a) => a.storagePath), [`attachments/${r.id}/final/add-1.pdf`])
-  assert.deepEqual(await objectsUnder(r.id), [`attachments/${r.id}/final/add-1.pdf`])
+  assert.deepEqual(after.attachments.map((a) => a.sourcePath), [`attachments/${r.id}/add-1.pdf`])
+  assert.match(after.attachments[0].storagePath, new RegExp(`^attachments/${r.id}/final/[0-9a-f]{12}-0-add-1\.pdf$`))
+  assert.deepEqual(await objectsUnder(r.id), [after.attachments[0].storagePath])
   // 失敗(新增的檔案根本沒上傳)：原附件與欄位都不變
   await assert.rejects(editRequestCore(adminDb, storage, SUBMITTER, { requestId: r.id, fields: { projectName: '不該寫入' }, attachments: { expected: after.attachments.map((a) => a.storagePath), remove: [], add: [{ name: 'x', storagePath: `attachments/${r.id}/ghost.pdf` }] } }), (e) => e.details.code === 'missing-object')
   const still = await adminRead(r.id)
@@ -316,4 +317,45 @@ test('拒絕情境：其他帳號不能確認別人的提交；未完成的需�
   await uploadBytes(ref(ctxAs(SUBMITTER).storage(), `attachments/${created.id}/u.pdf`), new Uint8Array(4), { contentType: 'application/pdf' })
   await assert.rejects(confirmRequestSubmissionCore(adminDb, SUBMITTER, { requestId: created.id, storagePaths: [`attachments/${created.id}/u.pdf`] }), (e) => e.details?.code === 'not-completed')
   assert.equal((await adminRead(created.id)).pendingAttachments, 1)
+})
+
+// 從 Firestore 存下的 URL 實際下載(真實 Storage 規則已載入；網址只把 host 換成 emulator，路徑與 token 原封不動)。
+// Emulator 會檢查 token：有效 200、錯誤或沒有 403。驗證層級是 Storage Emulator，不是正式 Cloud Storage。
+const emulatorHost = () => (process.env.STORAGE_EMULATOR_HOST.startsWith('http') ? process.env.STORAGE_EMULATOR_HOST : `http://${process.env.STORAGE_EMULATOR_HOST}`)
+async function downloadFromFirestoreUrl(url, token) {
+  const u = new URL(url)
+  assert.equal(u.hostname, 'firebasestorage.googleapis.com')
+  const r = await fetch(emulatorHost() + u.pathname + (token === undefined ? u.search : `?alt=media&token=${token}`))
+  return { status: r.status, bytes: new Uint8Array(await r.arrayBuffer()) }
+}
+
+test('提交完成後，從 Firestore 讀出的每個附件 URL 都能實際下載：有效 token 200 且位元組與上傳的相同，錯誤 token 被拒；0/1/10 個附件', async () => {
+  for (const n of [0, 1, 10]) {
+    const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(n)))
+    assert.equal(r.ok, true)
+    const d = await adminRead(r.id)
+    assert.equal(d.attachments.length, n)
+    for (const [i, a] of d.attachments.entries()) {
+      const ok = await downloadFromFirestoreUrl(a.url)
+      assert.equal(ok.status, 200)
+      assert.equal(ok.bytes.length, 100 + i, '下載到的就是第 i 個檔案(長度 100+i)')
+      assert.equal((await downloadFromFirestoreUrl(a.url, 'WRONG')).status, 403)
+    }
+  }
+})
+
+test('完成成功 → 回應遺失 → 主管核准 → 重試恢復成功後，Firestore 的 URL 仍然能下載同一份內容(重試沒有重設 token 或換複本)', async () => {
+  const r = await submitNewRequest(newRequestArgs(SUBMITTER, files(2), {
+    loseResponse: true,
+    afterComplete: (id) => adminDb.collection('requests').doc(id).update({ status: 'assigned', reviewedBy: MANAGER }),
+  }))
+  assert.equal(r.ok, true)
+  assert.equal(r.recovered, true)
+  const d = await adminRead(r.id)
+  assert.equal(d.attachments.length, 2)
+  for (const [i, a] of d.attachments.entries()) {
+    const ok = await downloadFromFirestoreUrl(a.url)
+    assert.equal(ok.status, 200)
+    assert.equal(ok.bytes.length, 100 + i)
+  }
 })

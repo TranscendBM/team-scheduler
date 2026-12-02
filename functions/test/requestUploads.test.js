@@ -49,7 +49,11 @@ const putObject = (path, content = 'x', contentType = 'application/pdf') => buck
 const readObject = async (path) => (await bucket().file(path).download())[0].toString()
 const objectsOf = async (id) => (await storage.list(`attachments/${id}/`)).map((o) => o.path).sort()
 const drafts = (id, n) => Array.from({ length: n }, (_, i) => `attachments/${id}/f${i}.pdf`)
-const finals = (id, n) => Array.from({ length: n }, (_, i) => `attachments/${id}/final/f${i}.pdf`)
+// 複本路徑每次操作都不同(opId 隨機)，所以測試不寫死路徑：用「文件實際引用的路徑」或「來源路徑 → 複本路徑」來斷言
+const FINAL_RE = (id, i, base) => new RegExp(`^attachments/${id}/final/[0-9a-f]{12}-${i}-${base.replace('.', '\\.')}$`)
+const refd = async (id) => (await getRequest(id)).attachments.map((a) => a.storagePath).sort()
+const copyOf = async (id, sourcePath) => (await getRequest(id)).attachments.find((a) => a.sourcePath === sourcePath)?.storagePath
+const finalObjects = async (id) => (await objectsOf(id)).filter((p) => p.includes('/final/'))
 const upload = async (id, n, body = (i) => `content-${i}`) => { for (const [i, p] of drafts(id, n).entries()) await putObject(p, body(i)) }
 const declare = (id, n) => drafts(id, n).map((p, i) => ({ name: `原始檔名${i}.pdf`, storagePath: p }))
 const complete = (id, atts, who = PLANNER, opts) => completeRequestAttachmentsCore(db, storage, who, { requestId: id, attachments: atts }, opts)
@@ -81,7 +85,8 @@ for (const n of [1, 10]) {
     assert.ok(r.attachmentsCompletedAt)
     assert.equal(r.attachments.length, n)
     for (const [i, a] of r.attachments.entries()) {
-      assert.equal(a.storagePath, `attachments/r/final/f${i}.pdf`, '引用的是客戶端寫不到的複本')
+      assert.match(a.storagePath, FINAL_RE('r', i, `f${i}.pdf`), '引用的是客戶端寫不到、這次操作獨占的複本')
+      assert.equal(a.sourcePath, `attachments/r/f${i}.pdf`, '記錄來源路徑，用來辨識同一次提交')
       assert.equal(a.name, `原始檔名${i}.pdf`)
       assert.equal(a.size, `content-${i}`.length)
       assert.ok(a.generation)
@@ -92,7 +97,7 @@ for (const n of [1, 10]) {
       assert.equal(await readObject(a.storagePath), `content-${i}`)
     }
     // 客戶端上傳的原檔在寫入成功後被刪掉，資料夾只剩複本
-    assert.deepEqual(await objectsOf('r'), finals('r', n))
+    assert.deepEqual(await objectsOf('r'), await refd('r'))
     await approve('r')
     assert.equal((await getRequest('r')).status, 'assigned')
   })
@@ -207,7 +212,7 @@ test('完成：重試安全 —— 同一份附件再呼叫一次回報已完成
   const again = await complete('r', declare('r', 2))
   assert.equal(again.alreadyCompleted, true)
   assert.deepEqual((await getRequest('r')).attachments, first.attachments)
-  assert.deepEqual(await objectsOf('r'), finals('r', 2))
+  assert.deepEqual(await objectsOf('r'), await refd('r'))
   await rejects(complete('r', declare('r', 1)), 'failed-precondition', 'already-settled') // 不同的附件清單不能趁機改
 })
 
@@ -240,10 +245,10 @@ test('競態：複製後、解鎖前，來源被刪除 → 完成成功，需求
   await complete('r', declare('r', 2), PLANNER, { hooks })
   const r = await getRequest('r')
   assert.equal(r.pendingAttachments, 0)
-  assert.deepEqual(r.attachments.map((a) => a.storagePath), finals('r', 2))
+  assert.deepEqual(r.attachments.map((a) => a.sourcePath), drafts('r', 2))
   assert.equal(await readObject(r.attachments[0].storagePath), 'content-0')
   assert.equal(await readObject(r.attachments[1].storagePath), 'content-1')
-  assert.deepEqual(await objectsOf('r'), finals('r', 2))
+  assert.deepEqual(await objectsOf('r'), await refd('r'))
 })
 
 test('競態：複製後、解鎖前，來源被覆蓋 → 完成成功，需求仍指向原本驗證過的版本(複本)，不是被覆蓋的新內容', async () => {
@@ -252,7 +257,7 @@ test('競態：複製後、解鎖前，來源被覆蓋 → 完成成功，需求
   const hooks = { afterCopy: () => putObject(drafts('r', 1)[0], '提交端事後覆蓋的內容') }
   await complete('r', declare('r', 1), PLANNER, { hooks })
   const a = (await getRequest('r')).attachments[0]
-  assert.equal(a.storagePath, 'attachments/r/final/f0.pdf')
+  assert.match(a.storagePath, FINAL_RE('r', 0, 'f0.pdf'))
   assert.equal(await readObject(a.storagePath), '原本驗證過的內容')
   assert.equal(a.size, Buffer.byteLength('原本驗證過的內容'))
 })
@@ -288,7 +293,7 @@ test('競態：兩個完成呼叫同時進來(同一份附件) → 都成功，�
     assert.ok(settled.some((s) => s.status === 'fulfilled'), '至少一個成功')
     const r = await getRequest(id)
     assert.equal(r.pendingAttachments, 0)
-    assert.deepEqual(r.attachments.map((a) => a.storagePath), finals(id, 2))
+    assert.deepEqual(r.attachments.map((a) => a.sourcePath), drafts(id, 2))
     for (const [k, a] of r.attachments.entries()) assert.equal(await readObject(a.storagePath), `content-${k}`, '被引用的複本必須完整存在')
   }
 })
@@ -299,7 +304,7 @@ test('取消：完成先成功 → 取消被拒，不刪任何檔案', async () 
   await upload('r', 2)
   await complete('r', declare('r', 2))
   await rejects(cancel('r'), 'failed-precondition', 'already-completed')
-  assert.deepEqual(await objectsOf('r'), finals('r', 2))
+  assert.deepEqual(await objectsOf('r'), await refd('r'))
   assert.equal((await getRequest('r')).attachments.length, 2)
 })
 
@@ -345,7 +350,7 @@ test('取消：同時呼叫完成與取消(多輪)—— 結果一定二選一�
       outcomes.add('completed')
       assert.equal(x.status, 'rejected')
       assert.equal(attachmentLockState(doc), 'settled')
-      assert.deepEqual(await objectsOf(id), finals(id, 2), '完成後引用的複本必須都在')
+      assert.deepEqual(await objectsOf(id), await refd(id), '完成後引用的複本必須都在')
     } else {
       outcomes.add('cancelled')
       assert.ok(!doc || (attachmentLockState(doc) === 'cancelling' && doc.attachments.length === 0), '完成被拒時文件不能是已解鎖的')
@@ -379,7 +384,7 @@ test('取消：清理中斷(部分刪不掉)→ 文件保留為取消中並記�
   assert.equal(res.deleted, true)
   assert.equal(await exists('r'), false)
   assert.deepEqual(await objectsOf('r'), [])
-  assert.deepEqual(await objectsOf('b'), finals('b', 1))
+  assert.deepEqual(await objectsOf('b'), await refd('b'))
   assert.equal((await getRequest('b')).attachments.length, 1)
   assert.equal((await storage.list('avatars/')).length, 1)
 })
@@ -465,9 +470,11 @@ test('編輯：新增附件(從 0 個加 1 個)—— 複製成複本並引用�
   assert.equal(res.ok, true)
   const r = await getRequest('e')
   assert.equal(r.projectName, '新名稱')
-  assert.deepEqual(r.attachments.map((a) => a.storagePath), ['attachments/e/final/new.pdf'])
-  assert.equal(await readObject('attachments/e/final/new.pdf'), 'new-content')
-  assert.deepEqual(await objectsOf('e'), ['attachments/e/final/new.pdf'])
+  const np = r.attachments[0].storagePath
+  assert.match(np, FINAL_RE('e', 0, 'new.pdf'))
+  assert.equal(r.attachments[0].sourcePath, 'attachments/e/new.pdf')
+  assert.equal(await readObject(np), 'new-content')
+  assert.deepEqual(await objectsOf('e'), [np])
 })
 
 for (const n of [7, 8, 9, 10]) {
@@ -483,8 +490,10 @@ for (const n of [7, 8, 9, 10]) {
     const add = await addOne('e', 'swap.pdf', 'swapped')
     const now = await curPaths('e')
     await edit('e', { attachments: { expected: now, remove: [old[1]], add: [add] } })
-    assert.deepEqual((await curPaths('e')).sort(), [...old.slice(2), 'attachments/e/final/swap.pdf'].sort())
-    assert.equal(await readObject('attachments/e/final/swap.pdf'), 'swapped')
+    const swapPath = await copyOf('e', 'attachments/e/swap.pdf')
+    assert.match(swapPath, FINAL_RE('e', 0, 'swap.pdf'))
+    assert.deepEqual((await curPaths('e')).sort(), [...old.slice(2), swapPath].sort())
+    assert.equal(await readObject(swapPath), 'swapped')
     // 再新增(未滿 10 個時)
     if (n < 10) {
       const add2 = await addOne('e', 'more.pdf', 'more')
@@ -525,7 +534,7 @@ test('編輯：新增驗證後、複製前來源被刪或覆蓋 → 被拒，原
   // 複製後被改不影響：引用的仍是驗證過的版本
   await putObject('attachments/e/m.pdf', 'verified-version')
   await edit('e', { attachments: { expected: old, remove: [], add: [{ name: 'm', storagePath: 'attachments/e/m.pdf' }] } }, PLANNER, { hooks: { afterCopy: () => putObject('attachments/e/m.pdf', 'tampered') } })
-  assert.equal(await readObject('attachments/e/final/m.pdf'), 'verified-version')
+  assert.equal(await readObject(await copyOf('e', 'attachments/e/m.pdf')), 'verified-version')
 })
 
 test('編輯：並行編輯 —— 載入後別人先改了附件，這次整個放棄(不覆蓋對方)，自己複製的複本被清掉，對方的結果完整保留', async () => {
@@ -542,8 +551,8 @@ test('編輯：並行編輯 —— 載入後別人先改了附件，這次整個
   assert.deepEqual(err.details.current.sort(), afterB.sort())
   assert.deepEqual((await curPaths('e')).sort(), afterB.sort())
   assert.equal((await getRequest('e')).projectName, 'P', '欄位也沒被寫入')
-  assert.equal(await readObject('attachments/e/final/b.pdf'), 'from-tab-b')
-  assert.ok(!(await objectsOf('e')).includes('attachments/e/final/a.pdf'), 'A 複製的複本已清掉')
+  assert.equal(await readObject(await copyOf('e', 'attachments/e/b.pdf')), 'from-tab-b')
+  assert.ok(!(await finalObjects('e')).some((p) => p.endsWith('-0-a.pdf')), 'A 複製的複本已清掉')
 })
 
 test('編輯：兩個編輯同時送出(同一份載入清單)—— 只有一個成功，另一個被拒，最後清單是成功者的結果', async () => {
@@ -560,9 +569,10 @@ test('編輯：兩個編輯同時送出(同一份載入清單)—— 只有一�
     assert.equal([rx, ry].filter((r) => r.status === 'fulfilled').length, 1)
     const winner = rx.status === 'fulfilled' ? 'x' : 'y'
     const loser = winner === 'x' ? 'y' : 'x'
-    assert.deepEqual((await curPaths(id)).sort(), [...loaded, `attachments/${id}/final/${winner}.pdf`].sort())
-    assert.equal(await readObject(`attachments/${id}/final/${winner}.pdf`), winner.toUpperCase())
-    assert.ok(!(await objectsOf(id)).includes(`attachments/${id}/final/${loser}.pdf`))
+    const wp = await copyOf(id, `attachments/${id}/${winner}.pdf`)
+    assert.deepEqual((await curPaths(id)).sort(), [...loaded, wp].sort())
+    assert.equal(await readObject(wp), winner.toUpperCase())
+    assert.ok(!(await finalObjects(id)).some((p) => p.endsWith(`-0-${loser}.pdf`)), '輸的那個的複本已清掉')
   }
 })
 
@@ -607,7 +617,7 @@ test('確認提交：完成成功 → 回應遺失 → 主管核准 → 原提�
   const res = await confirm('r', drafts('r', 2))
   assert.deepEqual(res, { ok: true, state: 'completed', status: 'assigned' })
   // 沒有重複建立、沒有刪除已完成附件
-  assert.deepEqual(await objectsOf('r'), finals('r', 2))
+  assert.deepEqual(await objectsOf('r'), await refd('r'))
   assert.equal((await getRequest('r')).attachments.length, 2)
 })
 
@@ -650,4 +660,236 @@ test('確認提交：其他帳號、其他提交紀錄、不吻合的路徑、�
   await rejects(confirm('nope', ['attachments/nope/f0.pdf']), 'not-found')
   await db.collection('users').doc(PLANNER).update({ active: false })
   await rejects(confirm('r', drafts('r', 2)), 'permission-denied')
+})
+
+// ── 複本獨占路徑、下載 token 與失敗清理(兩個後端呼叫互相不能覆蓋、不能誤刪) ─────────────────────────────
+// 驗證層級：這些測試對 Storage Emulator 發 HTTP 請求，網址取自 Firestore 存下的 attachments[].url(只把 https://firebasestorage.googleapis.com
+// 換成 emulator 的位址，路徑與 token 原封不動)。Emulator 會檢查下載 token(有效 200、錯誤或沒有 403)，所以這驗證的是
+// 「Firestore 存的連結真的能下載到預期版本的內容」；它不是正式 Cloud Storage，正式環境的行為沒有驗證過。
+const emulatorHost = () => (process.env.STORAGE_EMULATOR_HOST.startsWith('http') ? process.env.STORAGE_EMULATOR_HOST : `http://${process.env.STORAGE_EMULATOR_HOST}`)
+async function download(url, { token } = {}) {
+  const u = new URL(url)
+  assert.equal(u.hostname, 'firebasestorage.googleapis.com')
+  assert.match(u.pathname, /^\/v0\/b\/[^/]+\/o\/[^/]+$/)
+  const target = emulatorHost() + u.pathname + (token === undefined ? u.search : `?alt=media&token=${token}`)
+  const r = await fetch(target)
+  return { status: r.status, body: Buffer.from(await r.arrayBuffer()).toString() }
+}
+const urlsOf = async (id) => (await getRequest(id)).attachments.map((a) => a.url)
+const tokenOf = (url) => new URL(url).searchParams.get('token')
+async function assertDownloads(id, expectedBodies) {
+  const atts = (await getRequest(id)).attachments
+  assert.equal(atts.length, expectedBodies.length)
+  for (const [i, a] of atts.entries()) {
+    const ok = await download(a.url)
+    assert.equal(ok.status, 200, `第 ${i} 個附件的 Firestore 連結要能下載`)
+    assert.equal(ok.body, expectedBodies[i], `第 ${i} 個附件下載到的內容要是驗證過的版本`)
+    assert.equal((await download(a.url, { token: 'WRONG-TOKEN' })).status, 403, '錯誤的 token 被拒')
+    assert.equal((await download(a.url, { token: '' })).status, 403, '沒有 token 被拒')
+    // 連結的 token 必須等於實際發布的複本物件上的 token
+    const st = await storage.stat(a.storagePath)
+    assert.ok(st.tokens.includes(tokenOf(a.url)), 'URL 的 token 是發布的複本上有效的 token')
+    assert.equal(st.token, tokenOf(a.url), '而且是最近設定的那一個(沒有被後續動作重設)')
+    assert.equal(st.generation, a.generation, '記錄的 generation 就是實際發布的版本')
+  }
+}
+
+test('下載：從 Firestore 讀出最終 attachments[].url 直接 HTTP 下載 —— 有效 token 200 且內容正確，錯誤或沒有 token 被拒；0/1/10 個附件', async () => {
+  for (const n of [1, 10]) {
+    const id = `dl${n}`
+    await putRequest(id, { pendingAttachments: n })
+    await upload(id, n)
+    await complete(id, declare(id, n))
+    await assertDownloads(id, Array.from({ length: n }, (_, i) => `content-${i}`))
+  }
+  await putRequest('dl0', { pendingAttachments: 0 })
+  assert.equal((await getRequest('dl0')).attachments.length, 0)
+  await upload('dl11', 11)
+  await putRequest('dl11', { pendingAttachments: 10 })
+  await rejects(complete('dl11', declare('dl11', 11)), 'invalid-argument', 'too-many')
+})
+
+test('競態：驗證前來源被覆蓋 → 發布的是驗證當時的版本；複製後來源被覆蓋 → 下載到的仍是驗證過的內容', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1, () => '驗證過的版本')
+  await complete('r', declare('r', 1), PLANNER, { hooks: { afterCopy: () => putObject(drafts('r', 1)[0], '之後被覆蓋的版本') } })
+  await assertDownloads('r', ['驗證過的版本'])
+})
+
+test('同一次提交重複呼叫：另一個呼叫在第一個「複製完、提交前」整個完成 → 先到的發布的複本與 token 完全不變，後到的清掉自己獨占的複本並回報已完成', async () => {
+  await putRequest('r', { pendingAttachments: 2 })
+  await upload('r', 2)
+  let inner
+  const outer = await complete('r', declare('r', 2), PLANNER, { hooks: { afterCopy: async () => { inner = await complete('r', declare('r', 2)) } } })
+  assert.equal(inner.ok, true)
+  assert.equal(inner.alreadyCompleted, undefined, '內層是真的完成(先提交)')
+  assert.equal(outer.alreadyCompleted, true, '外層後到：提交時發現已完成')
+  const doc = await getRequest('r')
+  assert.equal(doc.attachments.length, 2)
+  assert.deepEqual(await objectsOf('r'), await refd('r'), '資料夾只剩被引用的複本：後到者獨占的複本已清掉，原檔已刪')
+  await assertDownloads('r', ['content-0', 'content-1'])
+})
+
+test('同一次提交重複呼叫：另一個呼叫在第一個「驗證完、複製前」就完成並刪掉來源 → 第一個複製失敗，改回報已完成，不留複本，先到的連結照常能下載', async () => {
+  await putRequest('r', { pendingAttachments: 2 })
+  await upload('r', 2)
+  const res = await complete('r', declare('r', 2), PLANNER, { hooks: { afterVerify: () => complete('r', declare('r', 2)) } })
+  assert.equal(res.alreadyCompleted, true)
+  assert.deepEqual(await objectsOf('r'), await refd('r'))
+  await assertDownloads('r', ['content-0', 'content-1'])
+})
+
+test('失敗清理期間另一個呼叫成功發布：A 在清理前讀文件，B 在這之間完成並發布 → A 只刪自己獨占、沒被引用的複本；B 發布的複本、token 與內容完全保留', async () => {
+  await putRequest('r', { pendingAttachments: 2 })
+  await upload('r', 2)
+  const before = []
+  const hooks = {
+    afterCopy: () => { throw new Error('A 在複製完之後失敗(例如網路中斷)') },
+    readForCleanup: async () => {
+      await complete('r', declare('r', 2)) // B 在 A 讀文件之前完成並發布
+      before.push(...(await urlsOf('r')))
+      return db.collection('requests').doc('r').get()
+    },
+  }
+  const res = await complete('r', declare('r', 2), PLANNER, { hooks })
+  assert.equal(res.alreadyCompleted, true) // A 回報：同一份附件已被完成，而不是丟出自己的失敗
+  assert.deepEqual(await urlsOf('r'), before, 'B 發布的連結(含 token)沒有被 A 的清理動到')
+  assert.deepEqual(await objectsOf('r'), await refd('r'), 'A 獨占的複本已被清掉，B 的複本都在')
+  await assertDownloads('r', ['content-0', 'content-1'])
+})
+
+// Storage Emulator 不會執行「刪除的 generation 前置條件」與「複製目的物件必須不存在」(實測：刪錯版本照樣刪掉、複製到已存在的路徑照樣覆蓋)，
+// 所以這兩個前置條件在 Emulator 上驗證不了。做法：(1) 用一個會執行 generation 前置條件的轉接包裝測「程式有帶、對不上就保留並記錄」；
+// (2) 用假的 bucket 測轉接器真的把前置條件送出去(見下面「轉接器」那一項)。正式 Cloud Storage 是否如預期執行，沒有驗證。
+const strictStorage = {
+  ...storage,
+  remove: async (p, opts = {}) => {
+    if (opts.ifGenerationMatch) {
+      const st = await storage.stat(p)
+      if (st && st.generation !== String(opts.ifGenerationMatch)) throw new Error('412 Precondition Failed')
+    }
+    return storage.remove(p)
+  },
+}
+test('失敗清理只刪沒被引用的獨占複本：A 的複本在清理前被換成別的版本(generation 對不上；轉接包裝會執行前置條件) → 不刪，保留並記為待清理', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  let victim
+  const hooks = {
+    afterCopy: async () => { victim = (await objectsOf('r')).find((p) => p.includes('/final/')); throw new Error('A 失敗') },
+    readForCleanup: async () => { await putObject(victim, '複本被換成了別的版本'); return db.collection('requests').doc('r').get() },
+  }
+  await assert.rejects(completeRequestAttachmentsCore(db, strictStorage, PLANNER, { requestId: 'r', attachments: declare('r', 1) }, { hooks }), /A 失敗/)
+  assert.equal(await readObject(victim), '複本被換成了別的版本', '版本對不上，不能刪')
+  const pending = (await getRequest('r')).pendingFinalCleanup
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].path, victim)
+})
+
+test('完成寫入成功但回應遺失(交易成功後才丟錯)：複本與連結保留、不被當成失敗品刪掉；重試回報已完成且連結與 token 不變', async () => {
+  await putRequest('r', { pendingAttachments: 2 })
+  await upload('r', 2)
+  await assert.rejects(complete('r', declare('r', 2), PLANNER, { hooks: { afterCommit: () => { throw new Error('回應遺失') } } }), /回應遺失/)
+  const doc = await getRequest('r')
+  assert.equal(doc.pendingAttachments, 0)
+  assert.equal(doc.attachments.length, 2)
+  const urls = await urlsOf('r')
+  await assertDownloads('r', ['content-0', 'content-1'])
+  const retry = await complete('r', declare('r', 2))
+  assert.equal(retry.alreadyCompleted, true)
+  assert.deepEqual(await urlsOf('r'), urls, '重試沒有重設 token，也沒有換複本')
+  await assertDownloads('r', ['content-0', 'content-1'])
+  assert.deepEqual((await confirm('r', drafts('r', 2))), { ok: true, state: 'completed', status: 'pending' })
+})
+
+test('提交結果無法確認(交易階段丟出非判斷性錯誤)：複本保留並記為待清理、需求仍鎖住；之後成功的重試會清掉待清理的複本，不誤刪新發布的', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  await assert.rejects(complete('r', declare('r', 1), PLANNER, { hooks: { inTx: () => { throw new Error('UNAVAILABLE: 交易提交結果不明') } } }), /UNAVAILABLE/)
+  let doc = await getRequest('r')
+  assert.equal(doc.pendingAttachments, 1, '需求仍鎖住')
+  assert.equal(doc.pendingFinalCleanup.length, 1)
+  const orphan = doc.pendingFinalCleanup[0].path
+  assert.ok((await objectsOf('r')).includes(orphan), '結果無法確認時保留檔案，不刪')
+  // 重試成功(來源原檔還在，因為上一次沒有提交成功)
+  await complete('r', declare('r', 1))
+  doc = await getRequest('r')
+  assert.equal(doc.pendingAttachments, 0)
+  assert.ok(!(await objectsOf('r')).includes(orphan), '成功之後清掉待清理的複本')
+  assert.deepEqual(doc.pendingFinalCleanup ?? [], [])
+  assert.deepEqual(await objectsOf('r'), await refd('r'))
+  await assertDownloads('r', ['content-0'])
+})
+
+test('清理時讀不到文件：不刪任何複本(版本與提交結果無法確認)，記錄待清理', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  const hooks = { afterCopy: () => { throw new Error('失敗') }, readForCleanup: async () => { throw new Error('讀不到文件') } }
+  await assert.rejects(complete('r', declare('r', 1), PLANNER, { hooks }), /失敗/)
+  const finalsLeft = await finalObjects('r')
+  assert.equal(finalsLeft.length, 1)
+  assert.equal((await getRequest('r')).pendingFinalCleanup[0].path, finalsLeft[0])
+})
+
+test('編輯寫入成功但回應遺失：新複本被引用、保留且可下載；舊附件已移除；清單與 token 不被後續動作重設', async () => {
+  await seedLegacy('e', 2)
+  const old = await curPaths('e')
+  const add = await addOne('e', 'n.pdf', 'edit-new-content')
+  await assert.rejects(edit('e', { attachments: { expected: old, remove: [old[0]], add: [add] } }, PLANNER, { hooks: { afterCommit: () => { throw new Error('回應遺失') } } }), /回應遺失/)
+  const doc = await getRequest('e')
+  const added = doc.attachments.find((a) => a.sourcePath === 'attachments/e/n.pdf')
+  assert.ok(added)
+  const dl = await download(added.url)
+  assert.equal(dl.status, 200)
+  assert.equal(dl.body, 'edit-new-content')
+  assert.ok((await storage.stat(added.storagePath)).tokens.includes(tokenOf(added.url)))
+  // 用同一份載入清單重試：清單已經變了 → 被擋(不會再改一次、不會重設 token)
+  await rejects(edit('e', { attachments: { expected: old, remove: [old[0]], add: [] } }), 'aborted', 'attachments-changed')
+  assert.equal(tokenOf((await getRequest('e')).attachments.find((a) => a.sourcePath === 'attachments/e/n.pdf').url), tokenOf(added.url))
+})
+
+test('編輯並行：兩個編輯各自複製到獨占路徑，一個成功一個被拒；輸的清掉自己的複本，贏的連結能下載、沒被覆蓋', async () => {
+  await seedLegacy('e', 1)
+  const loaded = await curPaths('e')
+  const x = await addOne('e', 'x.pdf', 'X-content')
+  const y = await addOne('e', 'y.pdf', 'Y-content')
+  let winner
+  const [rx, ry] = await Promise.allSettled([
+    edit('e', { attachments: { expected: loaded, remove: [], add: [x] } }),
+    edit('e', { attachments: { expected: loaded, remove: [], add: [y] } }),
+  ])
+  assert.equal([rx, ry].filter((r) => r.status === 'fulfilled').length, 1)
+  winner = rx.status === 'fulfilled' ? 'x' : 'y'
+  const doc = await getRequest('e')
+  const added = doc.attachments.find((a) => a.sourcePath === `attachments/e/${winner}.pdf`)
+  assert.equal((await download(added.url)).body, `${winner.toUpperCase()}-content`)
+  assert.equal((await finalObjects('e')).length, 1, '只剩贏家的複本，輸家獨占的複本已清掉')
+})
+
+test('取消與完成並行時複本不外洩：完成寫出獨占複本後被取消 → 取消清掉資料夾(含複本)，需求與檔案都不留', async () => {
+  await putRequest('r', { pendingAttachments: 1 })
+  await upload('r', 1)
+  await rejects(complete('r', declare('r', 1), PLANNER, { hooks: { afterCopy: () => cancel('r') } }), 'not-found')
+  assert.equal(await exists('r'), false)
+  assert.deepEqual(await objectsOf('r'), [])
+})
+
+test('轉接器：複製帶來源 generation 與「目的物件必須不存在」的前置條件，刪除帶 generation 前置條件(用假的 bucket 驗證請求內容，不是驗證 GCS 的執行)', async () => {
+  const calls = []
+  const fakeFile = (name, opts) => ({
+    name,
+    copy: async (dest, o) => { calls.push({ op: 'copy', from: name, sourceOpts: opts, to: dest.name, copyOpts: o }) },
+    delete: async (o) => { calls.push({ op: 'delete', name, o }) },
+    getMetadata: async () => [{ size: '3', md5Hash: 'h', generation: '7', metadata: { firebaseStorageDownloadTokens: 'tok' } }],
+    setMetadata: async (m) => { calls.push({ op: 'setMetadata', name, m }) },
+  })
+  const fakeBucket = { name: 'bkt', file: fakeFile }
+  const a = createStorageAdapter(() => fakeBucket)
+  const meta = await a.copy('attachments/r/f.pdf', 'attachments/r/final/x.pdf', { sourceGeneration: '42' })
+  assert.deepEqual(calls[0], { op: 'copy', from: 'attachments/r/f.pdf', sourceOpts: { generation: '42' }, to: 'attachments/r/final/x.pdf', copyOpts: { preconditionOpts: { ifGenerationMatch: 0 } } })
+  assert.deepEqual(meta, { path: 'attachments/r/final/x.pdf', size: 3, md5Hash: 'h', generation: '7', tokens: ['tok'], token: 'tok' })
+  await a.remove('attachments/r/final/x.pdf', { ifGenerationMatch: '7' })
+  assert.deepEqual(calls.at(-1), { op: 'delete', name: 'attachments/r/final/x.pdf', o: { ignoreNotFound: true, ifGenerationMatch: '7' } })
+  await a.remove('attachments/r/f.pdf')
+  assert.deepEqual(calls.at(-1), { op: 'delete', name: 'attachments/r/f.pdf', o: { ignoreNotFound: true } })
 })
