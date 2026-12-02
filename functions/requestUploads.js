@@ -21,9 +21,10 @@
 // 完成與取消共用同一套狀態判斷(attachmentLockState，見 requestReview.js)，而且都在交易裡重新讀需求再判斷，兩者對同一份文件的交易會序列化：
 // 「完成先成功 → 取消被拒、不刪檔」與「取消先成功 → 完成被拒」一定二選一。取消先在交易裡取得取消權(cancelRequestedAt)，之後才清理。
 // 清理可重試：清理失敗時文件保留(狀態 cancelling，記錄失敗路徑與次數)，再呼叫一次取消會從清理繼續。
-// 失敗時清理只會碰「這次操作獨占、而且沒有被發布」的複本：先讀 Firestore，文件引用了就保留(例如寫入成功但回應遺失)；
-// 刪除時帶上記錄的物件版本(generation)做前置條件；提交結果或版本無法確認時一律保留檔案，並把路徑記在文件的 pendingFinalCleanup，
-// 之後由下一次成功的編輯/完成或取消清掉。
+// 失敗時自動清理只會刪「確認由這次操作建立(複製回應記錄了確切 generation)、沒有被發布」的複本：先讀 Firestore，文件引用了就保留(例如寫入成功但回應遺失)；
+// 刪除一律帶記錄的 generation 做前置條件，沒有 generation 就不送刪除(不用 stat 查到的目前版本補、不退回無條件刪除)。
+// 複製被拒(412)、結果不明、沒有 generation、版本對不上 → 保留物件，記在文件的 pendingFinalCleanup 並標明原因：
+//   retry:'auto'(有 generation，只是還沒能刪)由下一次成功的編輯/完成再試；retry:'manual'(需人工確認)自動清理絕不碰。
 // 已知限制：取消生效「之後」才寫進 attachments/{requestId}/ 的檔案(舊分頁還在傳)可能殘留；需求被刪除時 cleanupOnDelete 還會再清一次。
 import { randomUUID } from 'node:crypto'
 import { HttpsError } from 'firebase-functions/v2/https'
@@ -116,79 +117,121 @@ async function verifyDrafts(storage, requestId, declared, { strict }) {
 }
 
 // 把驗證過的物件複製到「這次操作獨占」的複本路徑並確認複本與驗證時是同一份內容。
-// created 記錄這次寫出的複本 { path, generation }(複製「之前」先登記，中途失敗也知道要看哪個路徑)。→ 要寫進 Firestore 的附件陣列
+// created 記錄這次操作的每個複本 { path, generation, outcome }：複製「之前」先登記路徑(outcome: 'copying')，
+// 複製有了結果才更新 outcome；generation 只能是「複製回應裡這次建立的版本」，絕不用事後 stat 查到的目前版本補填。
+//   outcome：'created'(複製成功，generation 已記錄) | 'not-created'(複製被明確拒絕、確定沒建立：例如來源不存在 404)
+//          | 'rejected'(目的路徑被別的物件佔住，412：路徑上的物件不是這次建立的) | 'unknown'(結果不明) | 'no-generation'(複製成功但回應沒有版本)
+// → 要寫進 Firestore 的附件陣列
 async function copyToFinal(storage, requestId, declared, verified, created, hooks, opId) {
   const out = []
   for (const [i, d] of declared.entries()) {
     const src = verified.get(d.storagePath)
     const dest = finalPathFor(requestId, opId, i, d.storagePath)
-    const entry = { path: dest, generation: null }
+    const entry = { path: dest, generation: null, outcome: 'copying' }
     created.push(entry)
-    let meta
+    let copied
     try {
-      meta = await storage.copy(d.storagePath, dest, { sourceGeneration: src.generation })
+      copied = await storage.copy(d.storagePath, dest, { sourceGeneration: src.generation })
     } catch (e) {
+      entry.outcome = copyFailureOutcome(e)
       throw fail('failed-precondition', '複製附件時來源檔案已經消失或被更換，請重新上傳', 'object-changed', { path: d.storagePath, reason: String(e?.message || e) })
     }
-    if (!meta || meta.md5Hash !== src.md5Hash || meta.size !== src.size) {
-      throw fail('failed-precondition', '附件在驗證之後被更換了，請重新上傳', 'object-changed', { path: d.storagePath })
+    if (!copied?.generation) {
+      entry.outcome = 'no-generation' // 複製可能成功了，但不知道建立的是哪個版本 → 之後只保留，不刪
+      throw fail('failed-precondition', '複製附件後取不到複本的版本，請重新上傳', 'object-changed', { path: d.storagePath })
     }
-    entry.generation = meta.generation
+    entry.generation = String(copied.generation)
+    entry.outcome = 'created'
     // 下載憑證只在這裡設定一次，而且只設在這次操作獨占、還沒發布的複本上；發布之後沒有任何操作會再動它。
     const url = await storage.downloadUrl(dest)
     const pub = await storage.stat(dest)
     const urlToken = new URL(url).searchParams.get('token')
-    if (!pub || pub.generation !== meta.generation || pub.md5Hash !== src.md5Hash || !urlToken || !pub.tokens.includes(urlToken)) {
-      throw fail('failed-precondition', '附件複本的版本或下載憑證與預期不一致，請重新上傳', 'object-changed', { path: d.storagePath })
+    if (!pub || pub.generation !== entry.generation || pub.md5Hash !== src.md5Hash || pub.size !== src.size || !urlToken || !pub.tokens.includes(urlToken)) {
+      throw fail('failed-precondition', '附件複本的版本、內容或下載憑證與預期不一致，請重新上傳', 'object-changed', { path: d.storagePath })
     }
-    out.push({ name: d.name, url, size: meta.size, storagePath: dest, sourcePath: d.storagePath, generation: meta.generation })
+    out.push({ name: d.name, url, size: pub.size, storagePath: dest, sourcePath: d.storagePath, generation: entry.generation })
   }
   await hooks?.afterCopy?.()
   return out
 }
 
-// 失敗時處理「這次操作自己寫出來的複本」。複本路徑是這次操作獨占的(別的呼叫不可能發布同一個路徑)，所以：
-//   - 文件(重新讀)已經引用它 → 這次其實發布成功了(例如寫入成功但回應遺失)，保留；
-//   - 沒被引用，而且這次的提交結果確定沒有成功(ambiguous 為 false) → 用記錄的 generation 當前置條件刪除；
-//   - 提交結果無法確認(ambiguous)、讀不到文件、刪除失敗(例如版本對不上) → 保留檔案，把路徑記在文件的 pendingFinalCleanup 等之後清理。
+// ── 失敗清理：只刪「確認由這次操作建立、沒被發布、而且記錄了確切 generation」的複本 ──────────────────────
+// 刪除一律帶 generation 前置條件；沒有 generation 就不送刪除請求(不用 stat 查到的目前版本補、也不退回無條件刪除)。
+const statusOf = (e) => Number(e?.code ?? e?.response?.status ?? e?.status)
+const isPreconditionFailed = (e) => statusOf(e) === 412 || /\b412\b|precondition/i.test(String(e?.message || ''))
+function copyFailureOutcome(e) {
+  if (isPreconditionFailed(e)) return 'rejected'
+  if (statusOf(e) === 404) return 'not-created'
+  return 'unknown'
+}
+async function removeExact(storage, path, generation) {
+  if (!generation) throw new Error('沒有記錄的 generation，拒絕刪除')
+  await storage.remove(path, { ifGenerationMatch: String(generation) })
+}
+
+// 待清理記錄 { path, generation, retry, reason }：
+//   retry 'auto'   = 確定是這次操作建立的複本(有 generation)，只是還沒能刪掉(提交結果待確認、讀不到文件、刪除暫時失敗)；之後成功的完成/編輯會用同一個 generation 再試
+//   retry 'manual' = 不能自動處理，保留物件等人工確認(複製被拒/結果不明/沒有 generation、版本對不上)；自動清理絕不碰
+const pendingEntry = (c, retry, reason) => ({ path: c.path, generation: c.generation ?? null, retry, reason })
+
+// 失敗時處理「這次操作自己的複本」。複本路徑是這次操作獨占的(別的呼叫不可能發布同一個路徑)，所以：
+//   - 文件(重新讀)已經引用它 → 這次其實發布成功了(例如寫入成功但回應遺失)，物件與 token 完全不動；
+//   - 複製明確沒建立(not-created) → 沒有東西要清；
+//   - 複製被拒/結果不明/沒有 generation → 物件不是(或不確定是)這次建立的，不刪、不 stat，記為 manual；
+//   - 確認由這次建立(有 generation)：提交結果無法確認(ambiguous)或讀不到文件 → 保留，記為 auto；
+//     確定沒提交成功 → 帶 generation 前置條件刪除；版本對不上(412) → 記為 manual；其他刪除失敗 → 記為 auto。
 async function discardOwnCopies(firestoreDb, storage, requestId, created, { ambiguous = false, hooks } = {}) {
   if (created.length === 0) return
   const reqRef = firestoreDb.collection('requests').doc(requestId)
+  const unsure = (c) => c.outcome === 'rejected' ? pendingEntry(c, 'manual', 'copy-rejected')
+    : c.outcome === 'created' && c.generation ? null
+    : c.outcome === 'no-generation' ? pendingEntry(c, 'manual', 'copy-generation-missing')
+    : pendingEntry(c, 'manual', 'copy-outcome-unknown')
   let referenced
   try {
     const snap = hooks?.readForCleanup ? await hooks.readForCleanup() : await reqRef.get()
     referenced = snap.exists ? pathsOf(snap.data().attachments) : []
   } catch {
-    await recordPendingCopies(reqRef, created)
+    const pending = []
+    for (const c of created) { if (c.outcome !== 'not-created') pending.push(unsure(c) ?? pendingEntry(c, 'auto', 'document-unreadable')) }
+    await recordPendingCopies(firestoreDb, requestId, pending)
     return
   }
   const pending = []
   for (const c of created) {
-    if (referenced.includes(c.path)) continue
-    if (ambiguous) { pending.push(c); continue }
+    if (referenced.includes(c.path) || c.outcome === 'not-created') continue
+    const manual = unsure(c)
+    if (manual) { pending.push(manual); continue }
+    if (ambiguous) { pending.push(pendingEntry(c, 'auto', 'commit-unconfirmed')); continue }
     try {
-      let generation = c.generation
-      if (generation == null) { // 複製中途失敗：物件可能存在也可能不存在，以現在的版本為準(路徑是獨占的)
-        const st = await storage.stat(c.path)
-        if (!st) continue
-        generation = st.generation
-      }
-      await storage.remove(c.path, { ifGenerationMatch: generation })
-    } catch {
-      pending.push(c)
+      await removeExact(storage, c.path, c.generation)
+    } catch (e) {
+      pending.push(isPreconditionFailed(e) ? pendingEntry(c, 'manual', 'generation-mismatch') : pendingEntry(c, 'auto', 'delete-failed'))
     }
   }
-  await recordPendingCopies(reqRef, pending)
+  await recordPendingCopies(firestoreDb, requestId, pending)
 }
 
-async function recordPendingCopies(reqRef, entries) {
+// 把待清理記錄合併進文件(交易：以路徑為鍵，manual 不會被降級成 auto)
+async function recordPendingCopies(firestoreDb, requestId, entries) {
   if (entries.length === 0) return
+  const reqRef = firestoreDb.collection('requests').doc(requestId)
   try {
-    await reqRef.update({ pendingFinalCleanup: FieldValue.arrayUnion(...entries.map((e) => ({ path: e.path, generation: e.generation ?? null }))) })
+    await firestoreDb.runTransaction(async (tx) => {
+      const snap = await tx.get(reqRef)
+      if (!snap.exists) return
+      const byPath = new Map((Array.isArray(snap.data().pendingFinalCleanup) ? snap.data().pendingFinalCleanup : []).filter((e) => e && typeof e.path === 'string').map((e) => [e.path, e]))
+      for (const e of entries) { if (byPath.get(e.path)?.retry !== 'manual') byPath.set(e.path, e) }
+      tx.update(reqRef, { pendingFinalCleanup: [...byPath.values()] })
+    })
   } catch { /* 文件不存在或寫不進去：頂多留下沒人引用的複本，cleanupOnDelete 與取消會清資料夾 */ }
 }
 
-// 清掉 pendingFinalCleanup 記錄的待清理複本(成功的完成/編輯之後盡力而為)：被文件引用的一律跳過，刪除帶 generation 前置條件
+// 處理 pendingFinalCleanup(成功的完成/編輯之後盡力而為)：
+//   - 文件已經引用的 → 只移除記錄，物件與 token 不動；
+//   - retry 'auto'(有 generation) → 帶 generation 前置條件再刪一次；成功或物件已不在就移除記錄；
+//     版本對不上(412) → 改記為 manual(不會再試)；其他錯誤 → 留著，下次再試；
+//   - retry 'manual'、沒有 generation、舊格式的記錄 → 原樣保留，絕不自動刪除(要人工確認路徑上的物件之後處理)。
 async function sweepPendingCopies(firestoreDb, storage, requestId) {
   try {
     const reqRef = firestoreDb.collection('requests').doc(requestId)
@@ -197,18 +240,26 @@ async function sweepPendingCopies(firestoreDb, storage, requestId) {
     const list = snap.data().pendingFinalCleanup
     if (!Array.isArray(list) || list.length === 0) return
     const referenced = pathsOf(snap.data().attachments)
-    const done = []
+    const drop = new Set()
+    const replace = new Map()
     for (const e of list) {
-      if (!e || !isFinalPath(requestId, e.path)) { done.push(e); continue }
-      if (referenced.includes(e.path)) { done.push(e); continue }
+      if (!e || !isFinalPath(requestId, e.path) || referenced.includes(e.path)) { if (e) drop.add(e.path); continue }
+      if (e.retry !== 'auto' || !e.generation) continue
       try {
-        let generation = e.generation
-        if (generation == null) { const st = await storage.stat(e.path); if (!st) { done.push(e); continue }; generation = st.generation }
-        await storage.remove(e.path, { ifGenerationMatch: generation })
-        done.push(e)
-      } catch { /* 留著，下次再試 */ }
+        await removeExact(storage, e.path, e.generation)
+        drop.add(e.path)
+      } catch (err) {
+        if (isPreconditionFailed(err)) replace.set(e.path, { ...e, retry: 'manual', reason: 'generation-mismatch' })
+      }
     }
-    if (done.length > 0) await reqRef.update({ pendingFinalCleanup: FieldValue.arrayRemove(...done) })
+    if (drop.size === 0 && replace.size === 0) return
+    await firestoreDb.runTransaction(async (tx) => {
+      const cur = await tx.get(reqRef)
+      if (!cur.exists) return
+      const now = Array.isArray(cur.data().pendingFinalCleanup) ? cur.data().pendingFinalCleanup : []
+      const next = now.filter((e) => !(e && drop.has(e.path))).map((e) => (e && replace.get(e.path)) || e)
+      tx.update(reqRef, { pendingFinalCleanup: next.length > 0 ? next : FieldValue.delete() })
+    })
   } catch { /* 盡力而為 */ }
 }
 
@@ -509,13 +560,15 @@ export function createStorageAdapter(getBucket) {
         throw e
       }
     },
-    // 複製並回傳複本的中繼資料。sourceGeneration：指定要複製的來源版本(正式 GCS 會以這個版本為準，來源已被更換就失敗)；
-    // 目的物件帶「必須不存在」的前置條件(ifGenerationMatch: 0)：複本路徑本來就是這次操作獨占的，這是第二道保險，撞到已存在的物件就失敗，絕不覆蓋。
+    // 複製。sourceGeneration：指定要複製的來源版本(正式 GCS 會以這個版本為準，來源已被更換就失敗)；
+    // 目的物件帶「必須不存在」的前置條件(ifGenerationMatch: 0)：複本路徑本來就是這次操作獨占的，這是第二道保險，撞到已存在的物件就失敗(412)，絕不覆蓋。
+    // 回傳 { generation }：只取「複製回應」裡這次建立的版本(沒有就是 null)；不 stat 目的路徑——stat 查到的是「目前」的版本，不能當成這次建立的。
     async copy(src, dest, { sourceGeneration } = {}) {
       const bucket = getBucket()
       const source = sourceGeneration ? bucket.file(src, { generation: sourceGeneration }) : bucket.file(src)
-      await source.copy(bucket.file(dest), { preconditionOpts: { ifGenerationMatch: 0 } })
-      return adapter.stat(dest)
+      const [copied, resp] = await source.copy(bucket.file(dest), { preconditionOpts: { ifGenerationMatch: 0 } })
+      const g = resp?.resource?.generation ?? copied?.metadata?.generation
+      return { generation: g === undefined || g === null || g === '' ? null : String(g) }
     },
     // 與用戶端 getDownloadURL 同一種網址(attachmentUrl.js 的驗證格式)。只能用在「這次操作獨占、還沒發布」的複本：換成新的下載憑證並設定一次。
     async downloadUrl(path) {
@@ -525,7 +578,10 @@ export function createStorageAdapter(getBucket) {
       return `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(path)}?alt=media&token=${token}`
     },
     // ifGenerationMatch：只刪除記錄的那個版本，物件已被換成別的版本就失敗(不刪)
-    async remove(path, { ifGenerationMatch } = {}) {
+    async remove(path, opts = {}) {
+      const { ifGenerationMatch } = opts
+      // 明確要求帶版本卻沒有版本值：拒絕，絕不退回無條件刪除
+      if ('ifGenerationMatch' in opts && !ifGenerationMatch) throw new Error('ifGenerationMatch 沒有值，拒絕無條件刪除')
       await getBucket().file(path).delete({ ignoreNotFound: true, ...(ifGenerationMatch ? { ifGenerationMatch } : {}) })
     },
   }
