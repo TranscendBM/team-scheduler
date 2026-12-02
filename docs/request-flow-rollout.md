@@ -1,8 +1,8 @@
 # 發稿流程修正：部署切換、回滾與舊版頁面行為
 
-分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `49c4d91`(再上一輪 `d566bd1`)，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
+分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `1f614ca`(再上一輪 `49c4d91`)，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
 本修訂：附件複本改成「每次操作獨占的路徑」(`final/{opId}-{序號}-{檔名}`)，已發布的複本在後端也不會被其他完成或編輯操作覆蓋；下載 token 只在發布前設定一次，與發布的物件一致；失敗清理只刪這次操作獨占、沒被引用的複本，結果或版本無法確認就保留並記錄待清理；回滾必須保留支援 `final/` 的 `previewFile`、`notifyOnAssign`、`notifyOnReassign`。
-本輪再補：編輯移除 `final/` 附件時，只刪「交易裡讀到的舊附件紀錄」上的物件版本(帶 generation 前置條件)；結案清理把「是否仍被引用」與「有沒有可信 generation」分開判斷，並**逐一**處理附件：只移除已確認刪除或確認不存在的附件紀錄(交易合併回目前清單)，部分成功時不會留下失效連結，也不會用舊快照覆蓋並行的新資料。
+本輪再補：編輯移除 `final/` 附件時，只刪「交易裡讀到的舊附件紀錄」上的物件版本(帶 generation 前置條件)；結案清理把「是否仍被引用」與「有沒有可信 generation」分開判斷，並**逐一**處理附件：只移除已確認刪除或確認不存在的附件紀錄(交易合併回目前清單)，部分成功時不會留下失效連結，也不會用舊快照覆蓋並行的新資料；**路徑無法安全解析的附件不算已清理**(無法解析路徑不等於物件不存在)，原紀錄與 URL 保留並記人工確認原因。
 
 ## 上線阻擋項一覽(尚未解決的都不能部署)
 
@@ -160,7 +160,7 @@
 4. **清理待重試**：沒有「附件未完成」「取消中」的需求；沒有 `pendingAttachments` 大於 0 的需求；文件上沒有殘留的 `pendingFinalCleanup`，若有：`retry: 'auto'` 的確認路徑沒被引用、等下一次成功的操作清掉；`retry: 'manual'` 的**逐筆人工確認**(見「附件鎖與物件版本的狀態與判讀」)，確認前不刪。
 5. **通知連結**：發稿與改派通知(測試環境，寄到測試信箱)裡 `final/` 附件的連結是可點的、點得開；信裡沒有「連結無效」。
 6. **預覽**：新版畫面對 `final/` 附件的預覽與下載正常；舊附件(舊路徑)照常。
-7. **清理與編輯移除不繞道、不降級**：(a) **複製回應帶 generation**：在真實 Cloud Storage 完成一次附件提交成功(代表回應有 `resource.generation`；沒有的話提交會失敗，見上)，且 `attachments[].generation` 等於物件實際的 generation；(b) 取消一筆資料夾裡有未認領 `final/` 物件的測試需求 → 回 `cleanup-manual`、畫面顯示「清理未完成」、物件與需求都還在；(c) 刪除一筆已完成的測試需求 → 第一層與有 generation 的複本被清掉，Cloud Logging 沒有未預期的 WARNING；手動放一個沒有記錄的 `final/` 物件在該資料夾，刪除需求後它**仍在**；(d) `cleanupOnDelete` 與 `cleanupOldAttachments` 部署的是新版(基準版的前綴刪除會把 (b)(c)(f) 的保護物件刪掉)；(e) **編輯移除**：在測試需求編輯移除一個 `final/` 附件 → Storage 實際只刪那個版本(看 Cloud Audit Log 或物件版本，刪除請求帶 `ifGenerationMatch`)，其餘附件的連結仍可下載；把另一筆測試需求的複本換成別的版本後再編輯移除 → 物件保留、文件記 `manual`(`generation-mismatch`)；(f) **結案清理**：讓一筆有兩個附件 A、B 的測試需求 `completedAt` 超過 30 天(測試專案)，讓 B 刪除失敗(例如在測試專案對 B 物件設定 temporary/event-based hold，刪除會被拒；這不是 503，但同屬「刪除失敗」)：執行排程後 **A 的物件與 Firestore 附件紀錄已移除**，**B 的物件與紀錄還在**、原 URL 仍回 200、沒有 `attachmentsPurgedAt`；恢復後重跑，只處理 B，清空並標記；再重跑不送刪除。B 缺 generation 或有 `manual` 記錄時同樣只保留 B。
+7. **清理與編輯移除不繞道、不降級**：(a) **複製回應帶 generation**：在真實 Cloud Storage 完成一次附件提交成功(代表回應有 `resource.generation`；沒有的話提交會失敗，見上)，且 `attachments[].generation` 等於物件實際的 generation；(b) 取消一筆資料夾裡有未認領 `final/` 物件的測試需求 → 回 `cleanup-manual`、畫面顯示「清理未完成」、物件與需求都還在；(c) 刪除一筆已完成的測試需求 → 第一層與有 generation 的複本被清掉，Cloud Logging 沒有未預期的 WARNING；手動放一個沒有記錄的 `final/` 物件在該資料夾，刪除需求後它**仍在**；(d) `cleanupOnDelete` 與 `cleanupOldAttachments` 部署的是新版(基準版的前綴刪除會把 (b)(c)(f) 的保護物件刪掉)；(e) **編輯移除**：在測試需求編輯移除一個 `final/` 附件 → Storage 實際只刪那個版本(看 Cloud Audit Log 或物件版本，刪除請求帶 `ifGenerationMatch`)，其餘附件的連結仍可下載；把另一筆測試需求的複本換成別的版本後再編輯移除 → 物件保留、文件記 `manual`(`generation-mismatch`)；(f) **結案清理**：讓一筆有兩個附件 A、B 的測試需求 `completedAt` 超過 30 天(測試專案)，讓 B 刪除失敗(例如在測試專案對 B 物件設定 temporary/event-based hold，刪除會被拒；這不是 503，但同屬「刪除失敗」)：執行排程後 **A 的物件與 Firestore 附件紀錄已移除**，**B 的物件與紀錄還在**、原 URL 仍回 200、沒有 `attachmentsPurgedAt`；恢復後重跑，只處理 B，清空並標記；再重跑不送刪除。B 缺 generation 或有 `manual` 記錄時同樣只保留 B。再補一筆「舊附件檔名超過 200 字、物件確實存在」的測試需求：排程後該附件的**原紀錄與 URL 不變**、文件有 `attachmentPurgeReview`(`unresolved-attachment-path`)、**沒有 `attachmentsPurgedAt`**、重跑不新增重複紀錄；同筆的正常附件仍被清掉並只移除自己的紀錄。
 
 這些在 Emulator 已有自動化測試(見下方各項的測試位置與限制)；**真實 Cloud Storage 沒有驗證過**，所以第 1~3 項與第 7 項**必須**在隔離的測試專案用真實 Cloud Storage 實際跑一次，這是**正式部署前的停點**，Emulator 結果不能取代。
 
@@ -314,7 +314,7 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 |---|---|---|
 | 取消(`cancelRequestUpload`) | 第一層原檔；`final/` 只刪「取得取消權之後讀到的文件」裡 `auto` 且有 generation 的記錄(帶 generation)。取消權已取得，之後的完成一定被拒，所以這些複本不可能再被發布 | `manual`、沒有記錄、沒有 generation、版本對不上、路徑不認得的 `final/` |
 | 需求刪除(`cleanupOnDelete`) | 第一層檔案；`final/` 只刪「刪除前的文件快照」裡有 generation 的附件與 `auto` 記錄(帶 generation)。可重跑：物件已不在視為完成 | 同上；文件已不在，沒有地方可記，改寫 Cloud Logging(WARNING「附件資料夾裡有受保護、沒有刪除的物件」，含路徑與原因) |
-| 結案後 30 天清理(`cleanupOldAttachments`) | 同需求刪除，但**逐一處理每個附件**：`final/` 只用附件紀錄上的可信 generation 帶 `ifGenerationMatch` 刪除，不用 list/stat 的目前版本補填，也不無條件刪除。每個附件的結果：**已確認刪除**，或**清理開始前就確認不存在**(重跑時「檔案已刪、Firestore 還沒更新」就是這種)→ 可以移除該附件紀錄；**刪除失敗(如 503)、結果不明、版本不符(412)、`manual` 保護(附件紀錄有 generation 也一樣受保護)、沒有可信 generation** → 該物件與原紀錄、連結都保留，不會被無條件刪除。然後在**交易**裡把結果合併回目前的附件清單：只移除「已處理、而且目前紀錄仍和清理用的快照一致(路徑、generation、url、名稱)」的項目，清理期間並行新增或替換的附件、沒處理成功的附件原樣保留，不用舊快照整份覆蓋。**清單因此清空才設定 `attachmentsPurgedAt`**；只清了一部分就不設定，畫面上不會留下指向已刪物件的失效連結，其餘附件下次排程再處理。重跑安全：已刪的物件不再送刪除，也不會刪到新版或其他附件 | 仍被引用而保留的物件(引用本身就是保護，不另記待清理)；**沒被引用**的孤兒 `final/`(沒有可信版本)保留並記為 `manual`(`unrecorded-final`)，不影響附件紀錄，也不會被誤判成仍被引用 |
+| 結案後 30 天清理(`cleanupOldAttachments`) | 同需求刪除，但**逐一處理每個附件**：`final/` 只用附件紀錄上的可信 generation 帶 `ifGenerationMatch` 刪除，不用 list/stat 的目前版本補填，也不無條件刪除。每個附件的結果：**已確認刪除**，或**清理開始前就確認不存在**(重跑時「檔案已刪、Firestore 還沒更新」就是這種)→ 可以移除該附件紀錄；**刪除失敗(如 503)、結果不明、版本不符(412)、`manual` 保護(附件紀錄有 generation 也一樣受保護)、沒有可信 generation** → 該物件與原紀錄、連結都保留，不會被無條件刪除。然後在**交易**裡把結果合併回目前的附件清單：只移除「已處理、而且目前紀錄仍和清理用的快照一致(路徑、generation、url、名稱)」的項目，清理期間並行新增或替換的附件、沒處理成功的附件原樣保留，不用舊快照整份覆蓋。**路徑無法安全解析的附件**(`attPath` 回傳空值：例如舊檔名超過現行 200 字長度限制、網址解不出屬於這筆需求的路徑)**不放進已處理**——**無法解析路徑不等於物件不存在**：它的物件可能仍在、也可能刪除失敗，所以原附件紀錄與 URL 原封不動保留，並記在文件的 `attachmentPurgeReview`(`reason: "unresolved-attachment-path"`，只複製紀錄上的原值 `name`、`storagePath`、`generation`、`url`；以內容去重，重跑不累積；對應的附件已不在清單裡就自動移除)。**不猜測路徑或 generation，也不用不可信的 URL 組出刪除目標；這份紀錄不是任何自動刪除的依據。** 只要還有這類附件，整筆就**不會**設定 `attachmentsPurgedAt`、不回報清理完成。(第一層的物件仍照既有行為依資料夾列表的路徑清理，那不是從這筆紀錄推出來的。)**清單因此清空才設定 `attachmentsPurgedAt`**；只清了一部分就不設定，畫面上不會留下指向已刪物件的失效連結，其餘附件下次排程再處理。重跑安全：已刪的物件不再送刪除，也不會刪到新版或其他附件 | 仍被引用而保留的物件(引用本身就是保護，不另記待清理)；**沒被引用**的孤兒 `final/`(沒有可信版本)保留並記為 `manual`(`unrecorded-final`)，不影響附件紀錄，也不會被誤判成仍被引用 |
 | 編輯移除 `final/` 附件(`editRequest`) | 交易成功後，對「舊附件紀錄」上有可信 generation 的物件帶 generation 刪除(經 `auto` 記錄與 sweep) | 沒有可信 generation、版本不符、已有 `manual` 記錄的物件 |
 | 失敗收尾與 sweep(完成/編輯) | 只刪「這次操作自己建立、未發布、有 generation」的複本；sweep 只重試 `auto` | `manual`、舊格式、沒有 generation |
 
@@ -326,6 +326,17 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 3. **確認是沒人引用的孤兒才刪，只刪那一個物件版本**(Storage 主控台刪除單一物件；不要刪資料夾、不要用前綴或萬用字元)。判斷不了就**留著**：沒人引用的孤兒不影響任何功能，只是佔空間。
 4. 處理完請提交人(或主管)按「重試清理並取消」：物件已不在的待查記錄會自動移除，需求隨後被刪除。**不要**手動改 `pendingFinalCleanup`、`cleanupProtectedPaths` 或任何旗標。
 5. **需求文件已被刪除之後留下的 `final/` 物件**(`cleanupOnDelete` 保留的，或取消刪除需求之後才被完成那一邊寫出而清不掉的)：在 Cloud Logging 搜尋上面的 WARNING 取得路徑；或在 Storage 主控台瀏覽 `attachments/{已刪除的 id}/final/`，確認 Firestore 沒有 `requests/{id}` 後，照第 2、3 步逐一檢視、只刪確認是孤兒的單一物件。沒有文件就沒有任何記錄可依據，**舊資料或無法判定的一律保留**，不急著處理。
+
+### 無法解析路徑的附件(結案清理的人工確認)
+
+**怎麼找到待確認的紀錄**：(1) 在 Firestore 主控台打開 `status = completed` 的需求，看有沒有 `attachmentPurgeReview` 欄位(每筆 `{ reason, name, storagePath, generation, url }`，是附件紀錄上的原值)；(2) Cloud Logging 搜尋 WARNING「結案附件只清理了一部分」，其中 `unresolvedAttachmentPaths` 是筆數，`id` 是需求 id。
+
+**人工確認前不得**：改寫原 URL、猜測或「修正」路徑、用 URL 組出路徑去刪、整批刪除 `attachments/{id}/` 或用前綴/萬用字元刪、手動改 `attachmentPurgeReview` 或 `attachmentsPurgedAt`。
+
+**處理步驟(工程人員)**：
+1. 對照該筆 `attachmentPurgeReview` 的 `storagePath`/`url` 與 Storage 主控台 `attachments/{id}/` 的實際物件(原因通常是舊檔名超過現行 200 字限制，或舊資料沒有可解析的路徑)。
+2. 確認物件確實屬於這筆需求、是結案超過 30 天該清的檔案後，**只刪那一個物件**(Storage 主控台刪除單一物件)；判斷不了就**保留**，不影響任何功能。
+3. 物件確認不在了(或決定不再保留)之後，才由工程人員在 Firestore 主控台把那一筆附件從 `attachments` 移除；之後排程重跑會移除對應的 `attachmentPurgeReview` 並可標記已清理(清單已空的需求不會再被排程處理，遺留的 `attachmentPurgeReview` 只是追查用途，可忽略)。
 
 ### 角色
 
@@ -389,7 +400,7 @@ Rules 與 Hosting 要成對退回，只退一邊會落入上表的不相容組�
 3. **B 的附件**：用 Firestore 讀出的 `attachments[].url` 原封不動下載，有效 token 回 200、內容是預期版本；新版 `previewFile` 對 B 的 `final/` 附件預覽正常；發稿與改派通知(測試信箱)裡 B 的附件連結有效、沒有「連結無效」。
 4. **其他寫入**：對 B 試核准、駁回、設計師推進狀態、結案，逐一記錄在舊 Rules 下的結果(上面「回滾影響」說明沒有逐一驗證過這些)；A、C 也各做一次當對照。
 5. **待清理**：確認沒有 `retry: 'manual'` 的 `pendingFinalCleanup` 沒處理；`auto` 的沒有因回滾而被自動刪到被引用的複本(被引用的複本一律保留)。
-6. **清理函式**：確認線上的 `cleanupOnDelete`、`cleanupOldAttachments` 是新版(不是基準版)；對測試需求重做「驗收條件」第 7 項 (b)(c)(e)(f)，保護的 `final/` 物件不被刪、結案清理只移除已處理附件的紀錄、保留仍保留物件的原紀錄與連結(不留失效連結)。
+6. **清理函式**：確認線上的 `cleanupOnDelete`、`cleanupOldAttachments` 是新版(不是基準版)；對測試需求重做「驗收條件」第 7 項 (b)(c)(e)(f)，保護的 `final/` 物件不被刪、結案清理只移除已處理附件的紀錄、保留仍保留物件的原紀錄與連結(不留失效連結)，無法解析路徑的附件原紀錄保留並可從 `attachmentPurgeReview` 查到。
 7. **恢復**：把 Rules 與 Hosting 換回新版後，B 可以再編輯(改說明、新增與移除附件都成功)，原有附件的連結與 token 不變。
 
 Rules 層(第 2 項)已有 Emulator 自動化測試(`test/rules/rollback-baseline-rules.test.js`)；**瀏覽器層(舊版畫面實際操作)與真實 Cloud Storage 沒有驗證過**，部署前要在隔離環境補做。
@@ -506,6 +517,7 @@ Functions(含 `editRequest` 的後端清理改動) → Hosting(兩站) → Fires
     - Emulator **不會執行**「複製目的物件必須不存在」與「刪除指定 generation」這兩個前置條件(實測：複製到已存在的路徑照樣覆蓋、刪錯版本照樣刪掉)。所以：路徑獨占由測試直接驗證；前置條件用「假的 bucket」驗證請求內容(轉接器確實送出)、用「會執行前置條件的轉接包裝」驗證程式在版本對不上時保留並記錄待清理；**正式 GCS 是否如預期執行沒有驗證**。
     - 同樣，Emulator 不會回 412，也不會檢查複製時指定的來源 generation(實測：來源版本不符照樣複製成功)。失敗清理的分支(複製回 412、結果不明、回應沒有 generation、版本對不上、文件已引用)因此用「會模擬這些結果的轉接包裝」驗證：它在複製時把物件放到目的路徑再回 412、丟網路錯誤、或不回 generation，並記錄每一次 remove/stat 呼叫，斷言**沒有送出刪除請求、沒有 stat 目的路徑、記錄的 `retry`/`reason` 正確**。**這驗證的是清理程式的分支，不是 GCS 的行為。**
     - 取消與「從前端 `submitNewRequest` 開始的自動取消」、`cleanupOnDelete`(測試直接呼叫觸發器的 handler `handleCleanupOnDelete`，另有一項用 `cleanupOnDelete.run` 走真正的觸發器包裝，確認它呼叫同一個核心)、`cleanupOldAttachments`(`runCleanupOldAttachments`)都對 Firestore/Storage Emulator 跑實際流程；第 2 個複本的複製故障(412、結果不明、沒有 generation)用「可控制結果的 Storage 轉接」注入，generation 前置條件用 `strictStorage` 模擬。**這些故障注入與前置條件的執行都是模擬，不是正式 Cloud Storage。**
+    - 無法解析路徑的案例：舊附件檔名超過 200 字，物件確實存在於 Storage Emulator、列得出來，刪除由轉接包裝回 503(模擬)；斷言實際走到 503 分支、物件仍在、原紀錄與 URL 完全不變、`attachmentPurgeReview` 一筆且重跑不累積、沒有 `attachmentsPurgedAt`、同筆正常附件仍被清掉。
     - 結案清理的部分成功案例(A 刪除成功、B 回 503)：B 的 503 是用轉接包裝注入，A 的刪除是對 Emulator 真的執行；斷言 A 的物件與紀錄移除、B 的紀錄與 Firestore 原 URL(實際 HTTP 下載回 200、內容正確)保留、未設定 `attachmentsPurgedAt`、解除故障後重跑只處理 B、再重跑不送刪除、每個 `final/` 刪除都帶原記錄的 generation。**generation 前置條件的執行仍是模擬(`strictStorage`)。**
     - 凡是斷言「既有複本沒被動到」的地方，都用 Firestore 存的 `attachments[].url` 對 Storage Emulator 實際發 HTTP 下載(有效 token 回 200、內容是預期版本、token 與 generation 不變)。這是 Emulator 的行為，**不是正式 Cloud Storage**。
     - 複製回應裡的 `generation`(`resp.resource.generation`)在 Emulator 有回；正式 GCS 的複製(rewrite)回應是否同樣帶 `resource.generation` 沒有驗證。**若正式環境的回應沒帶，程式會視為「沒有 generation」：凡是需要建立新複本的提交或編輯，都會在 Firestore 寫入新附件前失敗**(完成或編輯被拒，不是只多出孤兒物件)；複製出來的物件保留並記為 `manual`，不會被自動刪除。無附件提交、只改文字、只移除附件不受影響。這是正式部署前在隔離測試專案用真實 Cloud Storage 驗證的停點，Emulator 結果不能取代。

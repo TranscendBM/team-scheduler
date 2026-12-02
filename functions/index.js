@@ -1056,9 +1056,9 @@ export async function runCleanupOldAttachments({ firestoreDb = db, storage = upl
     try {
       const r = await purgeCompletedRequestFiles(firestoreDb, storage, d.id, x)
       // 只移除「已確認刪除或確認不存在、且目前紀錄仍和清理用快照一致」的附件紀錄(交易合併回目前清單)；其餘保留原紀錄與連結，全部處理完才標記已清理
-      const out = await settlePurgedAttachments(firestoreDb, d.id, r.settled)
+      const out = await settlePurgedAttachments(firestoreDb, d.id, r.settled, r.unresolved)
       if (!out.purged) {
-        logger.warn('結案附件只清理了一部分(或清單在清理期間被並行改動)，保留其餘附件紀錄，需人工確認或下次重試', { id: d.id, removedRecords: out.removed, remaining: out.remaining, failed: r.failed, kept: r.kept })
+        logger.warn('結案附件只清理了一部分(或清單在清理期間被並行改動)，保留其餘附件紀錄，需人工確認或下次重試', { id: d.id, removedRecords: out.removed, remaining: out.remaining, unresolvedAttachmentPaths: out.unresolved, failed: r.failed, kept: r.kept })
         continue
       }
       cleaned++

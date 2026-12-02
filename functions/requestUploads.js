@@ -605,43 +605,70 @@ export async function purgeDeletedRequestFiles(storage, requestId, data) {
 }
 
 // 結案後的附件清理(cleanupOldAttachments)：同樣只刪有明確依據的物件版本，並**逐一**回報每個附件的處理結果。
-// settled = 可以從 Firestore 移除紀錄的附件(快照裡的原紀錄)：物件這次確認刪除了，或清理開始前就確認不存在(重跑時「檔案已刪、Firestore 還沒更新」就是這種)，
-// 或紀錄解不出屬於這筆需求的路徑(沒有任何物件可刪)。刪除失敗、結果不明、版本不符(412)、manual 保護、沒有可信 generation 的一律不在 settled：原紀錄與連結保留。
+// settled = 可以從 Firestore 移除紀錄的附件(快照裡的原紀錄)：路徑能安全解析，而且物件這次確認刪除了，或清理開始前就確認不存在
+// (重跑時「檔案已刪、Firestore 還沒更新」就是這種)。刪除失敗、結果不明、版本不符(412)、manual 保護、沒有可信 generation 的一律不在 settled：原紀錄與連結保留。
+// unresolved = 路徑無法安全解析的附件(attPath 回傳空值：例如舊檔名超過現行長度限制、網址解不出屬於這筆需求的路徑)。
+//   **無法解析路徑不等於物件不存在**，所以不放進 settled：原紀錄與 URL 原封不動，整筆不會標記已清理，交給人工確認。
+//   不猜測路徑或 generation，也不用不可信的 URL 組出刪除目標(第一層的物件仍照既有行為依「資料夾列表」的路徑清理，那不是從這筆紀錄推出來的)。
 // 「是否仍被引用」與「有沒有可信 generation」分開判斷；沒被引用的孤兒 final/ 另外記為 manual，不影響附件紀錄。
 export async function purgeCompletedRequestFiles(firestoreDb, storage, requestId, data) {
   const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true })
   await reconcilePending(firestoreDb, requestId, res, data)
   const listed = new Set(res.listed)
   const deleted = new Set(res.deleted)
-  const settled = (Array.isArray(data?.attachments) ? data.attachments : []).filter((a) => {
+  const settled = []
+  const unresolved = []
+  for (const a of Array.isArray(data?.attachments) ? data.attachments : []) {
     const p = attPath(a, requestId)
-    return !p || deleted.has(p) || !listed.has(p)
-  })
-  return { ...res, settled }
+    if (!p) unresolved.push(a)
+    else if (deleted.has(p) || !listed.has(p)) settled.push(a)
+  }
+  return { ...res, settled, unresolved }
 }
 
 // 把清理結果合併回目前的附件清單(交易，不用舊快照整份覆蓋)：只移除「已處理」且「目前紀錄仍和清理用的快照一致」(路徑、generation、url、名稱)的項目，
-// 清理期間並行新增或替換的附件、以及沒處理成功的附件都原樣保留。清單因此清空才設定 attachmentsPurgedAt。
-// → { removed(移除幾筆紀錄), remaining(還剩幾筆), purged(是否清空並標記) }
+// 清理期間並行新增或替換的附件、沒處理成功的附件、路徑無法解析的附件都原樣保留。清單因此清空才設定 attachmentsPurgedAt。
+// 路徑無法解析的附件另外記在 attachmentPurgeReview(人工確認用，**不是**任何自動刪除的依據)：只複製紀錄上的原值，原因 unresolved-attachment-path；
+// 以紀錄內容去重，重跑不會累積；紀錄對應的附件已不在清單裡(人工處理過)就自動移除。
+// → { removed(移除幾筆紀錄), remaining(還剩幾筆), purged(是否清空並標記), unresolved(待人工確認幾筆) }
 const attachmentKey = (a) => `${a?.storagePath ?? ''}|${a?.generation ?? ''}|${a?.url ?? ''}|${a?.name ?? ''}`
-export async function settlePurgedAttachments(firestoreDb, requestId, settledAttachments) {
+const reviewEntry = (a) => ({
+  reason: 'unresolved-attachment-path',
+  name: typeof a?.name === 'string' ? a.name : null,
+  storagePath: typeof a?.storagePath === 'string' ? a.storagePath : null,
+  generation: typeof a?.generation === 'string' ? a.generation : null,
+  url: typeof a?.url === 'string' ? a.url : null,
+})
+const reviewKey = (e) => `${e?.storagePath ?? ''}|${e?.generation ?? ''}|${e?.url ?? ''}|${e?.name ?? ''}`
+export async function settlePurgedAttachments(firestoreDb, requestId, settledAttachments, unresolvedAttachments = []) {
   const reqRef = firestoreDb.collection('requests').doc(requestId)
   const settledKeys = new Set((Array.isArray(settledAttachments) ? settledAttachments : []).map(attachmentKey))
+  const unresolvedList = Array.isArray(unresolvedAttachments) ? unresolvedAttachments : []
   return firestoreDb.runTransaction(async (tx) => {
     const snap = await tx.get(reqRef)
-    if (!snap.exists) return { removed: 0, remaining: 0, purged: false }
+    if (!snap.exists) return { removed: 0, remaining: 0, purged: false, unresolved: 0 }
     const cur = snap.data()
     const list = Array.isArray(cur.attachments) ? cur.attachments : []
-    if (cur.status !== 'completed') return { removed: 0, remaining: list.length, purged: false }
+    if (cur.status !== 'completed') return { removed: 0, remaining: list.length, purged: false, unresolved: 0 }
     const remaining = list.filter((a) => !settledKeys.has(attachmentKey(a)))
     const removed = list.length - remaining.length
-    if (removed === 0 && remaining.length > 0) return { removed, remaining: remaining.length, purged: false }
+    // 人工確認紀錄：目前清單裡仍存在、而且這次(或之前)確認路徑無法解析的附件
+    const presentKeys = new Set(remaining.map(attachmentKey))
+    const reviews = new Map((Array.isArray(cur.attachmentPurgeReview) ? cur.attachmentPurgeReview : []).filter((e) => e && presentKeys.has(reviewKey(e))).map((e) => [reviewKey(e), e]))
+    for (const a of unresolvedList) { if (presentKeys.has(attachmentKey(a))) reviews.set(attachmentKey(a), reviewEntry(a)) }
+    const nextReviews = [...reviews.values()]
+    const patch = {}
     if (remaining.length === 0) {
-      if (list.length > 0 || !cur.attachmentsPurgedAt) tx.update(reqRef, { attachments: [], attachmentsPurgedAt: FieldValue.serverTimestamp() })
-      return { removed, remaining: 0, purged: true }
+      if (list.length > 0 || !cur.attachmentsPurgedAt) { patch.attachments = []; patch.attachmentsPurgedAt = FieldValue.serverTimestamp() }
+    } else if (removed > 0) {
+      patch.attachments = remaining
     }
-    tx.update(reqRef, { attachments: remaining })
-    return { removed, remaining: remaining.length, purged: false }
+    const hadReviews = Array.isArray(cur.attachmentPurgeReview) ? cur.attachmentPurgeReview : []
+    if (JSON.stringify(hadReviews.map(reviewKey).sort()) !== JSON.stringify(nextReviews.map(reviewKey).sort())) {
+      patch.attachmentPurgeReview = nextReviews.length > 0 ? nextReviews : FieldValue.delete()
+    }
+    if (Object.keys(patch).length > 0) tx.update(reqRef, patch)
+    return { removed, remaining: remaining.length, purged: remaining.length === 0, unresolved: nextReviews.length }
   })
 }
 
