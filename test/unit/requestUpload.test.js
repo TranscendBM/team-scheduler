@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   createUploadTracker, uploadAttachments, attachmentFolder, submitNewRequest, safeStorageFileName,
-  sameAttachments, assertAttachmentsUnchanged, pendingUploadState, STALE_UPLOAD_MS,
+  sameAttachments, assertAttachmentsUnchanged, pendingUploadState, STALE_UPLOAD_MS, describeUploadError,
 } from '../../src/utils/requestUpload'
 
 const file = (name, size = 10) => ({ name, size })
@@ -100,15 +100,18 @@ describe('createUploadTracker 的安全限制', () => {
   })
 })
 
-// ── submitNewRequest：建立 → 上傳 → 回填，以及各步驟失敗的收尾 ─────────────────────
-// 用假的 Firestore/Storage：docs = 需求文件集合，objects = Storage 物件，log = 呼叫順序
-function fakeBackend({ failUploadAt = null, failUrlAt = null, failSettle = false, failRemove = false, failDelete = [], failCreate = false } = {}) {
+// ── submitNewRequest：建立 → 上傳 → 後端完成回填，失敗時請後端取消 ─────────────────────────
+// 假的後端：docs = 需求文件，objects = Storage 物件。complete/cancel 模擬 callable 的語意(取消權、已完成不能取消)，
+// 真正的後端邏輯與競態在 functions/test/requestUploads.test.js 用 Emulator 測。
+function fakeBackend({ failUploadAt = null, failUrlAt = null, completeError = null, completeLosesResponse = false, cancelError = null, failCreate = false } = {}) {
   const docs = new Map()
   const objects = new Set(['attachments/other/KEEP.pdf']) // 別筆需求的檔案，不管怎樣都不能被動到
   const log = []
   let n = 0
   let uploads = 0
   let urls = 0
+  const callableError = (code, detailsCode) => Object.assign(new Error(detailsCode), { code: `functions/${code}`, details: { code: detailsCode } })
+  const folderObjects = (id) => [...objects].filter((p) => p.startsWith(`attachments/${id}/`))
   return {
     docs, objects, log,
     args(files, id = 'req1') {
@@ -118,12 +121,7 @@ function fakeBackend({ failUploadAt = null, failUrlAt = null, failSettle = false
           if (failCreate) throw new Error('create failed')
           docs.set(id, { pendingAttachments: pending, attachments: [] }); log.push('create'); return id
         },
-        removeRequest: async (rid) => { log.push('removeDoc'); if (failRemove) throw new Error('remove failed'); docs.delete(rid) },
-        makeTracker: (rid) => createUploadTracker(rid, async (path) => {
-          log.push('delete:' + path)
-          if (failDelete.includes(path)) throw new Error('delete failed')
-          objects.delete(path)
-        }),
+        makeTracker: (rid) => createUploadTracker(rid, async () => { throw new Error('客戶端不應該刪檔案') }),
         uploadAll: (rid, tracker) => uploadAttachments({
           files, tracker, makePath: (f) => `attachments/${rid}/${f.name}-${++n}`,
           storageApi: {
@@ -131,10 +129,24 @@ function fakeBackend({ failUploadAt = null, failUrlAt = null, failSettle = false
             getUrl: async (p) => { if (urls++ === failUrlAt) throw new Error('getDownloadURL failed'); return 'https://x/' + p },
           },
         }),
-        settle: async (rid, uploaded) => {
-          log.push('settle')
-          if (failSettle) throw new Error('settle failed')
+        complete: async (rid, uploaded) => {
+          log.push('complete:' + uploaded.map((u) => Object.keys(u).sort().join('+')).join(','))
+          if (completeError) throw completeError
+          const d = docs.get(rid)
+          if (d?.cancelRequestedAt) throw callableError('failed-precondition', 'cancelled')
           docs.set(rid, { pendingAttachments: 0, attachments: uploaded })
+          if (completeLosesResponse) throw Object.assign(new Error('deadline exceeded'), { code: 'functions/deadline-exceeded' })
+        },
+        cancel: async (rid) => {
+          log.push('cancel')
+          if (cancelError) throw cancelError
+          const d = docs.get(rid)
+          if (!d) throw callableError('not-found', 'not-found')
+          if (d.pendingAttachments === 0) throw callableError('failed-precondition', 'already-completed')
+          docs.set(rid, { ...d, cancelRequestedAt: true })
+          for (const p of folderObjects(rid)) objects.delete(p)
+          docs.delete(rid)
+          return { ok: true, deleted: true }
         },
       }
     },
@@ -143,74 +155,79 @@ function fakeBackend({ failUploadAt = null, failUrlAt = null, failSettle = false
 const mine = (b) => [...b.objects].filter((p) => p !== 'attachments/other/KEEP.pdf')
 
 describe('submitNewRequest', () => {
-  it('沒有附件：建立後直接完成，不上傳也不寫回', async () => {
+  it('沒有附件：建立後直接完成，不上傳、不呼叫後端完成或取消', async () => {
     const b = fakeBackend()
-    const r = await submitNewRequest(b.args([]))
-    expect(r).toEqual({ ok: true, id: 'req1' })
+    expect(await submitNewRequest(b.args([]))).toEqual({ ok: true, id: 'req1' })
     expect(b.docs.get('req1')).toEqual({ pendingAttachments: 0, attachments: [] })
     expect(b.log).toEqual(['create'])
   })
 
-  it('有附件：建立時 pendingAttachments = 檔數，全部存好後歸零，附件 metadata 齊全', async () => {
+  it('有附件：建立時 pendingAttachments = 檔數；回填只送 name 與 storagePath(大小與連結由後端從 Storage 取得)', async () => {
     const b = fakeBackend()
     const r = await submitNewRequest(b.args([file('a.pdf'), file('b.png'), file('c.pdf')]))
     expect(r.ok).toBe(true)
-    const d = b.docs.get('req1')
-    expect(d.pendingAttachments).toBe(0)
-    expect(d.attachments).toHaveLength(3)
+    expect(b.docs.get('req1').pendingAttachments).toBe(0)
     expect(mine(b)).toHaveLength(3)
+    expect(b.log[1].startsWith('complete:')).toBe(true)
+    expect(b.log).not.toContain('cancel')
   })
 
-  it('上傳成功但取下載連結失敗：回傳失敗，已上傳(含取連結失敗的那個)的物件全清掉，半成品需求也刪掉', async () => {
+  it('上傳成功但取下載連結失敗：回傳失敗，請後端取消，檔案與需求都被後端清掉；客戶端一個檔案都不刪', async () => {
     const b = fakeBackend({ failUrlAt: 1 })
     const r = await submitNewRequest(b.args([file('a.pdf'), file('b.png'), file('c.pdf')]))
     expect(r.ok).toBe(false)
     expect(r.error.message).toBe('getDownloadURL failed')
     expect(r.leftoverRequestId).toBe(null)
+    expect(b.log).toEqual(['create', 'cancel'])
     expect(mine(b)).toEqual([])
     expect(b.docs.size).toBe(0)
-    expect(b.objects.has('attachments/other/KEEP.pdf')).toBe(true) // 只清這次上傳的
-    // 順序：先清 Storage，再刪需求文件
-    expect(b.log.indexOf('removeDoc')).toBeGreaterThan(b.log.findLastIndex((x) => x.startsWith('delete:')))
+    expect(b.objects.has('attachments/other/KEEP.pdf')).toBe(true) // 只清這筆需求的資料夾
   })
 
-  it('中途 uploadBytes 失敗：前面成功的清掉，沒上傳到的不會被誤刪', async () => {
+  it('中途 uploadBytes 失敗：請後端取消，沒傳完的不會被誤判', async () => {
     const b = fakeBackend({ failUploadAt: 2 })
     const r = await submitNewRequest(b.args([file('a.pdf'), file('b.png'), file('c.pdf')]))
     expect(r.ok).toBe(false)
+    expect(b.log).toEqual(['create', 'cancel'])
     expect(mine(b)).toEqual([])
-    expect(b.log.filter((x) => x.startsWith('delete:'))).toHaveLength(2)
     expect(b.objects.has('attachments/other/KEEP.pdf')).toBe(true)
   })
 
-  it('檔案都上傳了、回填 Firestore 失敗：物件清掉、需求刪掉(不會留下 pendingAttachments > 0 卡死的需求)', async () => {
-    const b = fakeBackend({ failSettle: true })
+  it('後端拒絕完成(驗證不過)：請後端取消，不會留下鎖住的需求', async () => {
+    const b = fakeBackend({ completeError: Object.assign(new Error('count-mismatch'), { code: 'functions/failed-precondition', details: { code: 'count-mismatch' } }) })
     const r = await submitNewRequest(b.args([file('a.pdf'), file('b.png')]))
     expect(r.ok).toBe(false)
-    expect(r.error.message).toBe('settle failed')
+    expect(r.error.details.code).toBe('count-mismatch')
     expect(mine(b)).toEqual([])
     expect(b.docs.size).toBe(0)
   })
 
-  it('半成品清理失敗(某個物件刪不掉)：其他照刪、回報刪不掉的路徑，需求文件仍然刪掉', async () => {
-    const b = fakeBackend({ failSettle: true, failDelete: ['attachments/req1/a.pdf-1'] })
+  it('完成其實成功了、只是回應遺失(逾時)：取消被後端以 already-completed 拒絕，這次送出視為成功，檔案與需求都保留', async () => {
+    const b = fakeBackend({ completeLosesResponse: true })
     const r = await submitNewRequest(b.args([file('a.pdf'), file('b.png')]))
-    expect(r.ok).toBe(false)
-    expect(r.cleanupFailed.map((f) => f.path)).toEqual(['attachments/req1/a.pdf-1'])
-    expect(mine(b)).toEqual(['attachments/req1/a.pdf-1'])
-    expect(b.docs.size).toBe(0)
+    expect(r).toEqual({ ok: true, id: 'req1', recovered: true })
+    expect(b.docs.get('req1').pendingAttachments).toBe(0)
+    expect(mine(b)).toHaveLength(2)
   })
 
-  it('連需求文件也刪不掉：回傳 leftoverRequestId，呼叫端下一次送出先清它', async () => {
-    const b = fakeBackend({ failSettle: true, failRemove: true })
+  it('取消也失敗(例如檔案清不乾淨，需求保留為取消中)：回傳 leftoverRequestId，呼叫端下一次送出先重試取消，不會多建一筆', async () => {
+    const cleanupErr = Object.assign(new Error('cleanup-incomplete'), { code: 'functions/internal', details: { code: 'cleanup-incomplete' } })
+    const b = fakeBackend({ failUrlAt: 0, cancelError: cleanupErr })
     const r = await submitNewRequest(b.args([file('a.pdf')]))
     expect(r.ok).toBe(false)
     expect(r.leftoverRequestId).toBe('req1')
+    expect(r.cancelError).toBe(cleanupErr)
     expect(b.docs.get('req1').pendingAttachments).toBe(1) // 仍是鎖著的，主管不能審核
-    expect(mine(b)).toEqual([])
   })
 
-  it('建立需求就失敗：沒有東西需要清，也不會去刪不存在的文件', async () => {
+  it('取消時需求已經不存在：不算 leftover', async () => {
+    const b = fakeBackend({ failUrlAt: 0, cancelError: Object.assign(new Error('nf'), { code: 'functions/not-found' }) })
+    const r = await submitNewRequest(b.args([file('a.pdf')]))
+    expect(r.ok).toBe(false)
+    expect(r.leftoverRequestId).toBe(null)
+  })
+
+  it('建立需求就失敗：沒有東西需要取消', async () => {
     const b = fakeBackend({ failCreate: true })
     const r = await submitNewRequest(b.args([file('a.pdf')]))
     expect(r.ok).toBe(false)
@@ -218,23 +235,36 @@ describe('submitNewRequest', () => {
     expect(b.log).toEqual([])
   })
 
-  it('兩個分頁同時送出(各自的需求 id、同一個 Storage)：其中一個失敗回滾，只清自己的物件，另一個不受影響', async () => {
+  it('兩個分頁同時送出(各自的需求 id、同一個 Storage)：其中一個失敗取消，只清自己的資料夾，另一個不受影響', async () => {
     const shared = new Set()
     const tab = (id, failUrl) => ({
       fileCount: 1,
       createRequest: async () => id,
-      removeRequest: async () => {},
-      makeTracker: (rid) => createUploadTracker(rid, async (p) => { shared.delete(p) }),
+      makeTracker: (rid) => createUploadTracker(rid, async () => {}),
       uploadAll: (rid, tracker) => uploadAttachments({
         files: [file('same.pdf')], tracker, makePath: (f) => `attachments/${rid}/${f.name}`,
         storageApi: { upload: async (p) => { shared.add(p) }, getUrl: async () => { if (failUrl) throw new Error('getDownloadURL failed'); return 'u' } },
       }),
-      settle: async () => {},
+      complete: async () => {},
+      cancel: async (rid) => { for (const p of [...shared]) if (p.startsWith(`attachments/${rid}/`)) shared.delete(p) },
     })
     const [okRes, badRes] = await Promise.all([submitNewRequest(tab('tabA', false)), submitNewRequest(tab('tabB', true))])
     expect(okRes.ok).toBe(true)
     expect(badRes.ok).toBe(false)
-    expect([...shared]).toEqual(['attachments/tabA/same.pdf']) // A 的檔案還在，B 的被清掉
+    expect([...shared]).toEqual(['attachments/tabA/same.pdf'])
+  })
+})
+
+describe('describeUploadError', () => {
+  it('依後端回報的 details.code 給出使用者看得懂的訊息', () => {
+    const e = (code) => ({ details: { code }, message: 'raw' })
+    expect(describeUploadError(e('already-completed'))).toMatch(/已經上傳完成/)
+    expect(describeUploadError(e('cleanup-incomplete'))).toMatch(/再按一次/)
+    expect(describeUploadError(e('cancelled'))).toMatch(/已經被取消/)
+    expect(describeUploadError(e('not-pending'))).toMatch(/已經被審核/)
+    expect(describeUploadError(e('invalid-flag'))).toMatch(/異常/)
+    expect(describeUploadError(e('count-mismatch'))).toMatch(/不一致/)
+    expect(describeUploadError({ message: '網路錯誤' })).toBe('網路錯誤')
   })
 })
 
@@ -279,13 +309,17 @@ describe('pendingUploadState', () => {
   it('沒有欄位(舊需求)或歸零：none', () => {
     expect(pendingUploadState({}, 0)).toBe('none')
     expect(pendingUploadState({ pendingAttachments: 0 }, 0)).toBe('none')
-    expect(pendingUploadState(null, 0)).toBe('none')
+    expect(pendingUploadState(null, 0)).toBe('invalid')
   })
-  it('剛建立：uploading；超過 10 分鐘仍沒存完：stale；本機剛寫入沒有伺服器時間：uploading', () => {
+  it('剛建立：uploading；超過 10 分鐘仍沒存完：stale(只是畫面提醒)；本機剛寫入沒有伺服器時間：uploading', () => {
     const now = 1_000_000_000
     expect(pendingUploadState({ pendingAttachments: 2, createdAt: created(now - 1000) }, now)).toBe('uploading')
     expect(pendingUploadState({ pendingAttachments: 2, createdAt: created(now - STALE_UPLOAD_MS) }, now)).toBe('uploading')
     expect(pendingUploadState({ pendingAttachments: 2, createdAt: created(now - STALE_UPLOAD_MS - 1) }, now)).toBe('stale')
     expect(pendingUploadState({ pendingAttachments: 2 }, now)).toBe('uploading')
+  })
+  it('已被取消(有取消標記)：不論多久都是 cancelling；異常旗標：invalid，不論時間', () => {
+    expect(pendingUploadState({ pendingAttachments: 2, cancelRequestedAt: created(1), createdAt: created(1) }, 99)).toBe('cancelling')
+    for (const bad of [null, '1', -1, 1.5, true, 11]) expect(pendingUploadState({ pendingAttachments: bad }, 0)).toBe('invalid')
   })
 })

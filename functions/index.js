@@ -8,6 +8,7 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getStorage } from 'firebase-admin/storage'
 import { createMailer } from './mailer.cjs'
+import { completeRequestAttachmentsCore, cancelRequestUploadCore, createStorageAdapter } from './requestUploads.js'
 import {
   isValidDateString, normalizeDesignerList, normalizeCcList, designerEligibility,
   attachmentsReady, isDelegatedAt, findConflicts, MAX_TEXT_LENGTH,
@@ -586,7 +587,9 @@ function textField(v, label) {
   return v.trim()
 }
 
-export async function reviewRequestCore(firestoreDb, callerEmail, data, { nowMs = Date.now() } = {}) {
+// nowMs：數字(測試固定時間)或函式；預設每次交易嘗試都重新取伺服器現在時間，交易重試時授權會以新的時間重新判斷。
+// hooks 只給測試用：onAttempt(n) 在每次嘗試開始、讀資料之前；afterReads(n) 在讀完、寫入之前(可丟錯模擬交易重試)。
+export async function reviewRequestCore(firestoreDb, callerEmail, data, { nowMs, hooks } = {}) {
   if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
   const action = data?.action
   if (action !== 'approve' && action !== 'edit') throw new HttpsError('invalid-argument', '不支援的操作')
@@ -597,17 +600,6 @@ export async function reviewRequestCore(firestoreDb, callerEmail, data, { nowMs 
   const unknownKeys = Object.keys(changes).filter((k) => !REVIEW_EDIT_FIELDS.includes(k))
   if (unknownKeys.length > 0) throw new HttpsError('invalid-argument', `不允許的欄位：${unknownKeys.join('、')}`)
 
-  // 身分：帳號存在且啟用；approve 可以是主管或有效期間內的代理人，edit 只有主管
-  const callerSnap = await firestoreDb.collection('users').doc(callerEmail).get()
-  if (!callerSnap.exists || callerSnap.data().active === false) throw new HttpsError('permission-denied', '帳號不在白名單或已停用')
-  let allowed = callerSnap.data().role === 'manager'
-  if (!allowed && action === 'approve') {
-    const delegation = await firestoreDb.collection('settings').doc('reviewDelegation').get()
-    allowed = delegation.exists && isDelegatedAt(delegation.data(), callerEmail, nowMs)
-  }
-  if (!allowed) {
-    throw new HttpsError('permission-denied', action === 'edit' ? '只有主管可以編輯已審核的需求' : '沒有審核權限(代理尚未開始或已到期)')
-  }
 
   // 欄位格式(在讀資料庫之前先擋掉明顯錯誤)
   if (action === 'approve') {
@@ -639,7 +631,25 @@ export async function reviewRequestCore(firestoreDb, callerEmail, data, { nowMs 
   }
 
   const reqRef = firestoreDb.collection('requests').doc(requestId)
+  let attempt = 0
   return firestoreDb.runTransaction(async (tx) => {
+    attempt += 1
+    await hooks?.onAttempt?.(attempt)
+    const now = typeof nowMs === 'function' ? nowMs(attempt) : (nowMs ?? Date.now())
+
+    // 身分與代理設定跟需求在同一個交易裡讀：交易寫入需求時，帳號與代理一定是同一份快照，不會「授權時有效、寫入時已被撤銷」。
+    // 交易重試時整段重跑，用新的時間重新判斷。帳號存在且啟用；approve 可以是主管或有效期間內的代理人，edit 只有主管
+    const callerSnap = await tx.get(firestoreDb.collection('users').doc(callerEmail))
+    if (!callerSnap.exists || callerSnap.data().active === false) throw new HttpsError('permission-denied', '帳號不在白名單或已停用')
+    let allowed = callerSnap.data().role === 'manager'
+    if (!allowed && action === 'approve') {
+      const delegation = await tx.get(firestoreDb.collection('settings').doc('reviewDelegation'))
+      allowed = delegation.exists && isDelegatedAt(delegation.data(), callerEmail, now)
+    }
+    if (!allowed) {
+      throw new HttpsError('permission-denied', action === 'edit' ? '只有主管可以編輯已審核的需求' : '沒有審核權限(代理尚未開始或已到期)')
+    }
+
     const snap = await tx.get(reqRef)
     if (!snap.exists) throw new HttpsError('not-found', '找不到這筆需求')
     const cur = snap.data()
@@ -679,6 +689,7 @@ export async function reviewRequestCore(firestoreDb, callerEmail, data, { nowMs 
       patch.assignedDesigners = designerList
       patch.assignedDesignersNames = names
     }
+    await hooks?.afterReads?.(attempt)
     if (ccList) patch.ccPlanners = ccList
     if ('dueDate' in changes) patch.dueDate = changes.dueDate
     if (comment !== undefined) patch.comment = comment
@@ -701,6 +712,18 @@ export async function reviewRequestCore(firestoreDb, callerEmail, data, { nowMs 
 export const reviewRequest = onCall({ region: 'asia-east1' }, async (request) => {
   const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
   return reviewRequestCore(db, callerEmail, request.data)
+})
+
+// ── 新需求的附件：完成回填 / 取消上傳(可信後端，見 requestUploads.js) ─────────────────────────
+// 客戶端不能自己把 pendingAttachments 歸零(Firestore 規則不允許)，也不再自己刪檔案或刪未完成的需求。
+const uploadStorage = createStorageAdapter(bucket)
+export const completeRequestAttachments = onCall({ region: 'asia-east1', timeoutSeconds: 120 }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return completeRequestAttachmentsCore(db, uploadStorage, callerEmail, request.data)
+})
+export const cancelRequestUpload = onCall({ region: 'asia-east1', timeoutSeconds: 120 }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return cancelRequestUploadCore(db, uploadStorage, callerEmail, request.data)
 })
 
 // ── 新聞稿(ts-press 是另一個 Firebase 專案)：進行中的新聞稿 ──────────────────────

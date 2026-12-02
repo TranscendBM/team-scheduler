@@ -54,11 +54,27 @@ export function designerEligibility(userData) {
   return { ok: true }
 }
 
-// 這筆需求的附件是否已經全部存好(新需求建立時 pendingAttachments = 要上傳的檔數，全部存完才歸零；
-// 舊資料沒有這個欄位，視為已完成)
+// ── 附件鎖(pendingAttachments)的狀態：審核、完成回填、取消共用這一個判斷 ─────────────────────────
+// 新需求建立時 pendingAttachments = 要上傳的檔數，只有可信後端(callable completeRequestAttachments)驗證完附件才會歸零；
+// 取消(callable cancelRequestUpload)先在交易裡加上 cancelRequestedAt，之後的完成回填一律被拒。
+//   'settled'    欄位不存在(舊資料)，或剛好是數字 0
+//   'uploading'  1~10 的整數，沒有取消標記
+//   'cancelling' 1~10 的整數，已有取消標記(清理進行中或清理失敗待重試)
+//   'invalid'    其他任何值(null、字串、布林、負數、小數、超過上限…)：任何操作都不放行
+// Firestore 規則的 attachmentsSettled() 與 'settled' 同語意(欄位不存在 → 0；只有等於 0 才放行)。
+export const MAX_ATTACHMENTS = 10
+export function attachmentLockState(request) {
+  if (!request || typeof request !== 'object') return 'invalid'
+  if (!Object.prototype.hasOwnProperty.call(request, 'pendingAttachments')) return 'settled'
+  const n = request.pendingAttachments
+  if (n === 0) return 'settled'
+  if (Number.isInteger(n) && n > 0 && n <= MAX_ATTACHMENTS) return request.cancelRequestedAt ? 'cancelling' : 'uploading'
+  return 'invalid'
+}
+
+// 這筆需求的附件是否已經全部存好、可以審核(核准與駁回共用)。異常旗標一律不放行；只有確實沒有該欄位的舊資料視為相容。
 export function attachmentsReady(request) {
-  const n = request?.pendingAttachments
-  return n === undefined || n === null || n === 0
+  return attachmentLockState(request) === 'settled'
 }
 
 // ── 臨時審核代理人 ────────────────────────────────────────────────────────────

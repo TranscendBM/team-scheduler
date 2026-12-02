@@ -204,6 +204,86 @@ test('代理：代理人不能做事後編輯(只有主管)', async () => {
   await rejects(edit('assigned', { comment: 'x' }, { comment: '' }, DELEGATE), 'permission-denied')
 })
 
+// ── 授權與寫入在同一個交易(身分、代理設定跟需求同一份快照) ───────────────────────────────
+const unchanged = async (id, before) => {
+  const r = await getRequest(id)
+  assert.equal(r.status, before.status)
+  assert.equal(r.reviewedBy, before.reviewedBy)
+  assert.equal(r.assignedDesigners, before.assignedDesigners)
+}
+// 模擬「交易需要重試」：第一次嘗試讀完資料後丟出可重試的錯誤(gRPC ABORTED = 10)，SDK 會重跑整個交易函式。
+// 外部變更(撤銷代理、停用帳號)要放在「第二次嘗試開始前」(onAttempt(2))：交易進行中對它讀過的文件做外部寫入會被鎖住直到逾時，
+// 這也正是把授權讀取移進交易的原因——交易期間授權文件不可能被改，改動只會發生在兩次嘗試之間或交易之前/之後。
+const abortOnce = (n) => { if (n === 1) throw Object.assign(new Error('simulated contention'), { code: 10 }) }
+const retryWith = (change) => {
+  const seen = { attempts: 0 }
+  return { seen, hooks: { onAttempt: async (n) => { seen.attempts = n; if (n === 2) await change() }, afterReads: (n) => abortOnce(n) } }
+}
+
+test('授權在交易內：核准進行中代理被撤銷(第一次嘗試讀完後重試，期間代理已刪除)→ 以重試時的狀態為準，被拒絕、需求不變', async () => {
+  const now = Date.now()
+  await delegation(now - 3600000, now + 3600000)
+  await putRequest('r-revoke')
+  const { seen, hooks } = retryWith(() => db.collection('settings').doc('reviewDelegation').delete())
+  await rejects(approve('r-revoke', okForm(), DELEGATE, { nowMs: now, hooks }), 'permission-denied')
+  assert.equal(seen.attempts, 2, '交易必須真的重試過一次，授權才算重新判斷')
+  await unchanged('r-revoke', { status: 'pending', reviewedBy: undefined, assignedDesigners: undefined })
+})
+
+test('授權在交易內：核准進行中帳號被停用(重試前停用)→ 被拒絕、需求不變', async () => {
+  const now = Date.now()
+  await delegation(now - 3600000, now + 3600000)
+  await putRequest('r-off')
+  const { seen, hooks } = retryWith(() => db.collection('users').doc(DELEGATE).update({ active: false }))
+  await rejects(approve('r-off', okForm(), DELEGATE, { nowMs: now, hooks }), 'permission-denied')
+  assert.equal(seen.attempts, 2)
+  await unchanged('r-off', { status: 'pending', reviewedBy: undefined, assignedDesigners: undefined })
+})
+
+test('授權在交易內：主管被降級/停用也一樣(核准與事後編輯都是)', async () => {
+  await putRequest('m1')
+  await assigned('m2')
+  const { hooks } = retryWith(() => db.collection('users').doc(MANAGER).update({ role: 'designer' }))
+  await rejects(approve('m1', okForm(), MANAGER, { hooks }), 'permission-denied')
+  assert.equal((await getRequest('m1')).status, 'pending')
+  await db.collection('users').doc(MANAGER).update({ role: 'manager' })
+  const { hooks: hooks2 } = retryWith(() => db.collection('users').doc(MANAGER).update({ active: false }))
+  await assert.rejects(reviewRequestCore(db, MANAGER, { action: 'edit', requestId: 'm2', changes: { comment: '新' }, base: { comment: '舊注意事項' } }, { hooks: hooks2 }), (e) => e.code === 'permission-denied')
+  assert.equal((await getRequest('m2')).comment, '舊注意事項')
+})
+
+test('授權在交易內：交易重試時代理剛好到期 → 第二次嘗試用新的時間重新判斷而被拒絕，需求與審核欄位都沒改', async () => {
+  const T = Date.now() + 60_000
+  await delegation(Date.now() - 3600000, T)
+  await putRequest('r-expire')
+  const seen = { attempts: 0 }
+  const hooks = { onAttempt: (n) => { seen.attempts = n }, afterReads: (n) => abortOnce(n) }
+  // 第 1 次嘗試時還在有效期間內，第 2 次(重試)時已經到期
+  const nowMs = (n) => (n === 1 ? T - 1 : T)
+  await rejects(approve('r-expire', okForm(), DELEGATE, { nowMs, hooks }), 'permission-denied')
+  assert.equal(seen.attempts, 2)
+  const r = await getRequest('r-expire')
+  assert.equal(r.status, 'pending')
+  assert.equal(r.reviewedBy, undefined)
+  assert.equal(r.reviewedAt, undefined)
+  assert.equal(r.assignedDesigners, undefined)
+})
+
+test('授權在交易內：重試後授權仍然有效就正常完成(重試不會重複寫入)；主管可事後編輯、代理人仍不能', async () => {
+  const now = Date.now()
+  await delegation(now - 3600000, now + 3600000)
+  await putRequest('r-ok')
+  const seen = { attempts: 0 }
+  await approve('r-ok', okForm(), DELEGATE, { nowMs: now, hooks: { onAttempt: (n) => { seen.attempts = n }, afterReads: (n) => abortOnce(n) } })
+  assert.equal(seen.attempts, 2)
+  assert.equal((await getRequest('r-ok')).status, 'assigned')
+  assert.equal((await getRequest('r-ok')).reviewedBy, DELEGATE)
+  await assigned('r-edit')
+  await edit('r-edit', { comment: '主管改' }, { comment: '舊注意事項' }) // 主管
+  await rejects(edit('r-edit', { comment: '代理改' }, { comment: '主管改' }, DELEGATE), 'permission-denied')
+  assert.equal((await getRequest('r-edit')).comment, '主管改')
+})
+
 // ── 事後編輯 ──────────────────────────────────────────────────────────────────
 const assigned = (id, extra = {}) => putRequest(id, {
   status: 'assigned', assignedDesigners: [DES_A], assignedDesignersNames: ['Designer A'], comment: '舊注意事項', reviewNote: '舊備註', ccPlanners: [], ...extra,
@@ -289,4 +369,67 @@ test('編輯：進行中、確認中、已結案的需求可以編輯，狀態�
     assert.equal(r.status, status)
     assert.equal(r.comment, '改')
   }
+})
+
+// ── 並行編輯：A 開始編輯、B 先存同一欄位、A 收到即時更新後才存(用前端實際的草稿與 payload 函式，打真的 callable 核心) ──
+const { editDraft, buildEditChanges, buildApprovePayload, describeReviewError, dropConflictFields } = await import('../../src/utils/requestReview.js')
+const asReview = (id, who, draft) => {
+  const { changes, base } = buildEditChanges(draft)
+  return reviewRequestCore(db, who, { action: 'edit', requestId: id, changes, base })
+}
+const toHttpsLike = (e) => ({ code: `functions/${e.code}`, message: e.message, details: e.details })
+
+test('並行編輯(前端 payload)：同一欄位 → A 看到衝突、B 的值保留；A 重新確認後才能存', async () => {
+  await assigned('c1', { dueDate: '2026-12-01' })
+  const liveA0 = await getRequest('c1')
+  const draftA = editDraft(undefined, liveA0, { dueDate: '2026-12-15' }) // A 開始改交期
+  // B 儲存同一欄位
+  await edit('c1', { dueDate: '2026-12-20' }, { dueDate: '2026-12-01' })
+  // A 的畫面收到即時更新(draft 的原始值不會被改)，然後才按儲存
+  assert.equal((await getRequest('c1')).dueDate, '2026-12-20')
+  let err
+  await assert.rejects(asReview('c1', MANAGER, draftA), (e) => { err = e; return e.code === 'aborted' && e.details.code === 'conflict' })
+  assert.deepEqual(err.details.fields, ['dueDate'])
+  assert.equal((await getRequest('c1')).dueDate, '2026-12-20', 'B 的值必須保留')
+  // 前端把錯誤轉成提示並丟掉衝突欄位的草稿
+  const info = describeReviewError(toHttpsLike(err))
+  assert.match(info.message, /剛剛被別人修改過/)
+  const dropped = dropConflictFields(draftA, info.conflictFields)
+  assert.equal(dropped.dueDate, undefined)
+  // A 看到最新值 12/20，重新改成 12/25 再存 → 以最新值為基準，成功
+  const again = editDraft(dropped, await getRequest('c1'), { dueDate: '2026-12-25' })
+  await asReview('c1', MANAGER, again)
+  assert.equal((await getRequest('c1')).dueDate, '2026-12-25')
+})
+
+test('並行編輯(前端 payload)：不同欄位各自保留，A 只送自己改的欄位', async () => {
+  await assigned('c2', { dueDate: '2026-12-01', comment: '舊注意事項' })
+  const draftA = editDraft(undefined, await getRequest('c2'), { comment: 'A 的注意事項' })
+  await edit('c2', { dueDate: '2026-12-20' }, { dueDate: '2026-12-01' }) // B 改交期
+  await asReview('c2', MANAGER, draftA)
+  const r = await getRequest('c2')
+  assert.equal(r.comment, 'A 的注意事項')
+  assert.equal(r.dueDate, '2026-12-20')
+})
+
+test('並行編輯(前端 payload)：初次核准時手動改交期，提交人之後又改了交期 → 核准被擋下要求重新確認，不會蓋掉提交人的值', async () => {
+  await putRequest('c3', { dueDate: '2026-12-01' })
+  const live0 = await getRequest('c3')
+  const raw = editDraft(undefined, live0, { dueDate: '2026-12-10' }) // 審核人手動改交期
+  await db.collection('requests').doc('c3').update({ dueDate: '2026-12-05' }) // 提交人在這之後改了交期，審核頁收到即時更新
+  const live1 = await getRequest('c3')
+  const eff = { designers: [DES_A], ccPlanners: [], dueDate: '2026-12-10', comment: '', note: '' }
+  const payload = buildApprovePayload(live1, eff, raw)
+  await assert.rejects(reviewRequestCore(db, MANAGER, { action: 'approve', requestId: 'c3', ...payload }), (e) => e.code === 'aborted' && e.details.fields[0] === 'dueDate')
+  const r = await getRequest('c3')
+  assert.equal(r.status, 'pending')
+  assert.equal(r.dueDate, '2026-12-05')
+})
+
+test('並行編輯(前端 payload)：沒有改過交期的核准照常成功(用目前看到的交期)', async () => {
+  await putRequest('c4', { dueDate: '2026-12-01' })
+  const live = await getRequest('c4')
+  const eff = { designers: [DES_A], ccPlanners: [], dueDate: live.dueDate, comment: '', note: '' }
+  await reviewRequestCore(db, MANAGER, { action: 'approve', requestId: 'c4', ...buildApprovePayload(live, eff, undefined) })
+  assert.equal((await getRequest('c4')).status, 'assigned')
 })

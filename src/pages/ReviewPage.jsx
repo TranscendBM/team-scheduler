@@ -15,14 +15,12 @@ import Attachments from '../components/Attachments'
 import Linkify from '../components/Linkify'
 import ShareLinkPanel from '../components/ShareLinkPanel'
 import {
-  validateReviewDraft, buildEditChanges, buildApprovePayload, applySimilarDesigners, describeReviewError,
-  designerEligibility, attachmentsReady, delegationWindow, delegationStartDay, delegationEndDay,
+  validateReviewDraft, buildEditChanges, buildApprovePayload, applySimilarDesigners, describeReviewError, editDraft, dropConflictFields,
+  designerEligibility, attachmentsReady, attachmentLockState, delegationWindow, delegationStartDay, delegationEndDay,
 } from '../utils/requestReview'
 
 // 核准與事後編輯都走伺服器端驗證(見 functions/index.js reviewRequestCore)，Firestore 規則不再允許直接寫這些欄位
 const reviewRequestFn = httpsCallable(functions, 'reviewRequest')
-// 草稿欄位 ↔ 需求欄位對照(並行修改時，把衝突的欄位草稿清掉，改顯示最新內容讓使用者重新確認)
-const DRAFT_KEY = { assignedDesigners: 'designers', ccPlanners: 'ccPlanners', dueDate: 'dueDate', comment: 'comment', reviewNote: 'note' }
 
 function fmt(ts) {
   if (!ts) return '—'
@@ -82,15 +80,18 @@ export default function ReviewPage() {
     }
   }
   const setDraft = (id, patch) => setDrafts(d => ({ ...d, [id]: { ...d[id], ...patch } }))
+  // 使用者改審核欄位(設計師/CC/交期/備註/注意事項)：一律走這個，第一次改某個欄位時把當時的原始值固定在草稿的 orig，
+  // 之後即時更新(onSnapshot)不會改掉它，儲存時才不會把「別人剛改的值」當成自己的基準而漏掉衝突。
+  const setField = (r, patch) => setDrafts(d => ({ ...d, [r.id]: editDraft(d[r.id], r, patch) }))
   // 設計師顯示名稱(assignedDesignersNames)由伺服器從 users 取得後寫入，前端不再自行帶入
   const plannerNamesOf = (emails) => emails.map(e => planners.find(x => x.email === e)?.displayName || e)
   function toggleDesigner(r, dEmail) {
     const cur = eff(r).designers
-    setDraft(r.id, { designers: cur.includes(dEmail) ? cur.filter(x => x !== dEmail) : [...cur, dEmail], err: '' })
+    setField(r, { designers: cur.includes(dEmail) ? cur.filter(x => x !== dEmail) : [...cur, dEmail], err: '' })
   }
   function togglePlannerCc(r, pEmail) {
     const cur = eff(r).ccPlanners
-    setDraft(r.id, { ccPlanners: cur.includes(pEmail) ? cur.filter(x => x !== pEmail) : [...cur, pEmail] })
+    setField(r, { ccPlanners: cur.includes(pEmail) ? cur.filter(x => x !== pEmail) : [...cur, pEmail] })
   }
 
   const activeDesignerEmails = designers.map(d => d.email)
@@ -100,13 +101,12 @@ export default function ReviewPage() {
     setBusy(r.id)
     try {
       await reviewRequestFn({ requestId: r.id, ...payload })
-      setDraft(r.id, { err: '' })
+      setDrafts(p => ({ ...p, [r.id]: {} })) // 成功：草稿(含固定的原始值)整份清掉，下次編輯重新以最新內容為基準
       return true
     } catch (e) {
       const info = describeReviewError(e)
-      const patch = { err: info.message }
-      for (const f of info.conflictFields || []) patch[DRAFT_KEY[f]] = undefined
-      setDraft(r.id, patch)
+      // 衝突的欄位：草稿值與原始值都丟掉，畫面改顯示最新內容讓使用者重新確認；沒衝突的欄位草稿與原始值保留
+      setDrafts(p => ({ ...p, [r.id]: { ...dropConflictFields(p[r.id], info.conflictFields), err: info.message } }))
       return false
     } finally {
       setBusy(null)
@@ -118,7 +118,7 @@ export default function ReviewPage() {
     if (!attachmentsReady(r)) { setDraft(r.id, { err: '附件還在儲存中，暫時不能核准，請稍後再試' }); return }
     const problem = validateReviewDraft({ draft: d, activeDesigners: activeDesignerEmails, mode: 'approve', request: r })
     if (problem) { setDraft(r.id, { err: problem }); return }
-    await callReview(r, { action: 'approve', ...buildApprovePayload(r, d) })
+    await callReview(r, { action: 'approve', ...buildApprovePayload(r, d, drafts[r.id]) })
   }
 
   async function reject(r) {
@@ -140,7 +140,7 @@ export default function ReviewPage() {
     const d = eff(r)
     const problem = validateReviewDraft({ draft: d, activeDesigners: activeDesignerEmails, mode: 'edit', request: r })
     if (problem) { setDraft(r.id, { err: problem }); return }
-    const { changes, base } = buildEditChanges(r, d)
+    const { changes, base } = buildEditChanges(drafts[r.id])
     if (Object.keys(changes).length === 0) { setEditing(null); setDrafts(p => ({ ...p, [r.id]: {} })); return }
     if (await callReview(r, { action: 'edit', changes, base })) setEditing(null)
   }
@@ -357,7 +357,7 @@ export default function ReviewPage() {
                           {similarPastDesigners.length > 0 && (
                             <button onClick={() => {
                               const res = applySimilarDesigners(d.designers, similarPastDesigners, activeDesignerEmails)
-                              setDraft(r.id, {
+                              setField(r, {
                                 designers: res.designers,
                                 err: res.skipped.length > 0 ? `已略過目前不能指派的人(帳號已停用、不存在或不是設計師)：${res.skipped.join('、')}` : '',
                               })
@@ -377,22 +377,22 @@ export default function ReviewPage() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <p className="text-xs font-medium text-gray-600 mb-1">交期</p>
-                          <input type="date" value={d.dueDate} onChange={e => setDraft(r.id, { dueDate: e.target.value })}
+                          <input type="date" value={d.dueDate} onChange={e => setField(r, { dueDate: e.target.value })}
                             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
                         </div>
                         <div>
                           <p className="text-xs font-medium text-gray-600 mb-1">審核備註(選填)</p>
-                          <input type="text" value={d.note} onChange={e => setDraft(r.id, { note: e.target.value })}
+                          <input type="text" value={d.note} onChange={e => setField(r, { note: e.target.value })}
                             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" placeholder="給團隊的審核說明" />
                         </div>
                       </div>
                       <div>
                         <p className="text-xs font-medium text-gray-600 mb-1">注意事項 Comment(planner / 設計師看得到)</p>
-                        <textarea rows={2} value={d.comment} onChange={e => setDraft(r.id, { comment: e.target.value })}
+                        <textarea rows={2} value={d.comment} onChange={e => setField(r, { comment: e.target.value })}
                           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" placeholder="回給 planner 或設計師的注意事項" />
                       </div>
                       {!attachmentsReady(r) && (
-                        <p className="text-xs text-amber-600 bg-amber-50 rounded-lg px-3 py-2">附件還在儲存中(提交人正在上傳)，儲存完成後才能核准或駁回。</p>
+                        <p className="text-xs text-amber-600 bg-amber-50 rounded-lg px-3 py-2">{{ cancelling: '提交人取消了這次上傳，檔案清理中，這筆需求暫時不能核准或駁回。', invalid: '這筆需求的附件狀態異常，暫時不能核准或駁回，請通知工程人員。' }[attachmentLockState(r)] || '附件還在儲存中(提交人正在上傳)，儲存完成後才能核准或駁回。'}</p>
                       )}
                       <div className="flex gap-2">
                         <button onClick={() => approve(r)} disabled={busy === r.id || !attachmentsReady(r)}
@@ -450,13 +450,13 @@ export default function ReviewPage() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <p className="text-xs font-medium text-gray-600 mb-1">交期</p>
-                          <input type="date" value={d.dueDate} onChange={e => setDraft(r.id, { dueDate: e.target.value })}
+                          <input type="date" value={d.dueDate} onChange={e => setField(r, { dueDate: e.target.value })}
                             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
                         </div>
                       </div>
                       <div>
                         <p className="text-xs font-medium text-gray-600 mb-1">注意事項 Comment</p>
-                        <textarea rows={2} value={d.comment} onChange={e => setDraft(r.id, { comment: e.target.value })}
+                        <textarea rows={2} value={d.comment} onChange={e => setField(r, { comment: e.target.value })}
                           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
                       </div>
                       <div className="flex gap-2">

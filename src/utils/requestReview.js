@@ -1,13 +1,13 @@
 // 發稿審核頁的判斷邏輯(純函式)。驗證規則直接引用 functions/requestReview.js——前端與伺服端(callable
 // reviewRequest、Firestore 規則的對應條件)用同一份程式，UI 先擋的條件與伺服端一定一致。
 import {
-  isValidDateString, normalizeDesignerList, designerEligibility, attachmentsReady,
+  isValidDateString, normalizeDesignerList, designerEligibility, attachmentsReady, attachmentLockState, MAX_ATTACHMENTS,
   delegationWindow, isDelegatedAt, findConflicts, MAX_DESIGNERS,
 } from '../../functions/requestReview.js'
-import { taipeiDateStr } from './taipeiDate'
+import { taipeiDateStr } from './taipeiDate.js'
 
 export {
-  isValidDateString, normalizeDesignerList, designerEligibility, attachmentsReady,
+  isValidDateString, normalizeDesignerList, designerEligibility, attachmentsReady, attachmentLockState, MAX_ATTACHMENTS,
   delegationWindow, isDelegatedAt, findConflicts, MAX_DESIGNERS,
 }
 
@@ -33,22 +33,70 @@ export function validateReviewDraft({ draft, activeDesigners, mode, request }) {
   return ''
 }
 
-// 已發稿後編輯：只挑出「這次真的改了」的欄位，連同編輯當下看到的舊值(base)一起送給伺服端，
+// ── 草稿與「原始值」 ─────────────────────────────────────────────────────────
+// 並行修改的比對基準(base)必須是「使用者開始改這個欄位時看到的值」，不能在儲存時才從即時更新後的資料取：
+// 否則別人在這中間改了同一個欄位，儲存時的基準剛好等於別人的新值，伺服端比對不出衝突，會默默蓋掉對方。
+// 做法：草稿(draft)除了使用者改過的欄位值，另外有 orig：每個欄位「第一次被修改」的那一刻，把當時需求上的值固定下來，
+// 之後即時更新不會再動它；沒改過的欄位不進 orig 也不會送出。使用者把欄位改回原始值就視為沒有修改。
+// 草稿欄位名 ↔ 需求欄位名
+export const DRAFT_TO_REQUEST = { designers: 'assignedDesigners', ccPlanners: 'ccPlanners', dueDate: 'dueDate', comment: 'comment', note: 'reviewNote' }
+export const REQUEST_TO_DRAFT = Object.fromEntries(Object.entries(DRAFT_TO_REQUEST).map(([d, r]) => [r, d]))
+const LIST_KEYS = ['designers', 'ccPlanners']
+
+// 需求上這個草稿欄位目前的值(正規化：清單回 []，文字回 '')
+export function originalOf(request, draftKey) {
+  const v = request?.[DRAFT_TO_REQUEST[draftKey]]
+  return LIST_KEYS.includes(draftKey) ? [...(v || [])] : (v || '')
+}
+
+// 使用者改了欄位：套用修改，並把「第一次被改」的欄位的原始值固定在 orig。→ 新的 draft(不改傳入的物件)
+export function editDraft(draft, request, patch) {
+  const next = { ...(draft || {}), ...patch }
+  const orig = { ...((draft && draft.orig) || {}) }
+  for (const k of Object.keys(patch)) {
+    if (k in DRAFT_TO_REQUEST && orig[k] === undefined) orig[k] = originalOf(request, k)
+  }
+  next.orig = orig
+  return next
+}
+
+// 伺服端回報這些需求欄位發生衝突：把對應的草稿值與原始值都丟掉(畫面改顯示最新內容，使用者重新確認後再改，會以新的內容當基準)
+export function dropConflictFields(draft, requestFields) {
+  const next = { ...(draft || {}) }
+  const orig = { ...(next.orig || {}) }
+  for (const f of requestFields || []) {
+    const k = REQUEST_TO_DRAFT[f]
+    if (!k) continue
+    delete next[k]
+    delete orig[k]
+  }
+  next.orig = orig
+  return next
+}
+
+const sameValue = (k, x, y) => (LIST_KEYS.includes(k) ? sameList(x, y) : String(x || '').trim() === String(y || '').trim())
+
+// 已發稿後編輯：只挑出「使用者真的改了」的欄位(跟開始改的原始值不同)，連同那個原始值(base)一起送給伺服端，
 // 伺服端只寫入這些欄位，並用 base 偵測同一欄位的並行修改。→ { changes, base }
-export function buildEditChanges(request, draft) {
+export function buildEditChanges(draft) {
   const changes = {}
   const base = {}
-  const note = (k, v, was) => { changes[k] = v; base[k] = was }
-  if (!sameList(draft.designers, request.assignedDesigners)) note('assignedDesigners', draft.designers, request.assignedDesigners || [])
-  if (!sameList(draft.ccPlanners, request.ccPlanners)) note('ccPlanners', draft.ccPlanners, request.ccPlanners || [])
-  if ((draft.dueDate || '') !== (request.dueDate || '')) note('dueDate', draft.dueDate, request.dueDate || '')
-  if ((draft.comment || '').trim() !== (request.comment || '')) note('comment', draft.comment.trim(), request.comment || '')
-  if ((draft.note || '').trim() !== (request.reviewNote || '')) note('reviewNote', draft.note.trim(), request.reviewNote || '')
+  const orig = draft?.orig || {}
+  for (const [k, field] of Object.entries(DRAFT_TO_REQUEST)) {
+    if (draft?.[k] === undefined || orig[k] === undefined) continue
+    if (sameValue(k, draft[k], orig[k])) continue
+    changes[field] = LIST_KEYS.includes(k) ? draft[k] : String(draft[k]).trim()
+    base[field] = orig[k]
+  }
   return { changes, base }
 }
 
-// 核准：送完整的審核表單；base 只帶交期(提交人在審核前若改過交期，要讓審核人重新確認)
-export function buildApprovePayload(request, draft) {
+// 核准：送完整的審核表單(draft 是「有效草稿」：沒改過的欄位已回退到需求現值)。
+// base 只帶交期，而且基準規則跟編輯一樣：審核人手動改過交期，base 就是他「開始改的那一刻」看到的交期，
+// 提交人在這之後又改了交期就會被伺服端擋下重新確認；沒改過交期就用目前看到的值(沒有衝突可言)。
+// rawDraft：使用者的原始草稿(含 orig)。→ { changes, base }
+export function buildApprovePayload(request, draft, rawDraft) {
+  const origDue = rawDraft?.orig?.dueDate
   return {
     changes: {
       assignedDesigners: draft.designers,
@@ -57,7 +105,7 @@ export function buildApprovePayload(request, draft) {
       comment: (draft.comment || '').trim(),
       reviewNote: (draft.note || '').trim(),
     },
-    base: { dueDate: request.dueDate || '' },
+    base: { dueDate: origDue !== undefined ? origDue : (request.dueDate || '') },
   }
 }
 

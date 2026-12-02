@@ -5,6 +5,8 @@
 // Storage 的每個物件，可以一次清乾淨(以前只清「已經拿到連結」的，漏掉 uploadBytes 成功但 getDownloadURL
 // 失敗的那一個)。tracker 只會記錄「這次上傳」的物件，編輯需求時原本就有的附件完全不在裡面，不會被刪到。
 
+import { attachmentLockState } from '../../functions/requestReview.js'
+
 export function attachmentFolder(requestId) {
   return `attachments/${requestId}/`
 }
@@ -73,34 +75,49 @@ export function safeStorageFileName(name, idx, { now = Date.now(), random = defa
 }
 
 // ── 新需求的送出流程 ────────────────────────────────────────────────────────
-// 建立需求(pendingAttachments = 要上傳的檔數，附件存好之前主管/代理人不能審核)→ 上傳 → 把 metadata 寫回並歸零。
-// Firebase 呼叫全部由呼叫端注入，所以失敗路徑可以單元測試，也可以用同一份流程接 Emulator 做整合測試。
+// 建立需求(pendingAttachments = 要上傳的檔數，附件存好之前主管/代理人不能審核) → 上傳 → 呼叫可信後端完成回填。
+// Firebase 呼叫全部由呼叫端注入，所以失敗路徑可以單元測試。
 //
-// 任何一步失敗的收尾順序很重要：先清 Storage、再刪需求文件——storage.rules 的刪除規則要靠
-// firestore.get(requests/{id}) 驗證擁有者與狀態，文件先沒了就再也刪不掉檔案。
-// 回傳 { ok: true, id }，或 { ok: false, error, cleanupFailed, leftoverRequestId }：
-//   cleanupFailed = 刪不掉的物件；leftoverRequestId = 需求文件也刪不掉時它的 id，
-//   呼叫端要記住，下一次送出前先清它，不會產生重複需求。
-export async function submitNewRequest({ fileCount, createRequest, removeRequest, makeTracker, uploadAll, settle }) {
+// 客戶端不再自己回填附件、解除審核鎖，也不再自己刪檔案或刪需求：
+//   complete(id, uploaded)  callable completeRequestAttachments —— 後端驗證筆數、路徑、Storage 物件後才寫入並解鎖
+//   cancel(id)              callable cancelRequestUpload —— 後端在交易裡先取得取消權(之後的回填一律被拒)，再清理這次上傳的物件，
+//                           最後刪除需求；清理失敗時需求保留為「取消中」，再呼叫一次就會繼續
+// 任何一步失敗就呼叫 cancel。回傳 { ok: true, id } 或 { ok: false, error, leftoverRequestId, cancelError }：
+//   leftoverRequestId = 取消也失敗時的需求 id，呼叫端要記住，下一次送出前先對它重試取消，不會產生重複需求。
+// 特例：complete 的回應遺失(逾時、斷線)但後端其實已經完成，這時 cancel 會回報 already-completed，這次送出視為成功。
+export async function submitNewRequest({ fileCount, createRequest, makeTracker, uploadAll, complete, cancel }) {
   let id = null
-  let tracker = null
   try {
     id = await createRequest(fileCount)
-    tracker = makeTracker(id)
     if (fileCount > 0) {
-      const uploaded = await uploadAll(id, tracker)
-      await settle(id, uploaded)
+      const uploaded = await uploadAll(id, makeTracker(id))
+      await complete(id, uploaded)
     }
     return { ok: true, id }
   } catch (error) {
-    let cleanupFailed = []
-    let leftoverRequestId = null
-    if (tracker) cleanupFailed = (await tracker.cleanup()).failed
-    if (id) {
-      try { await removeRequest(id) } catch { leftoverRequestId = id }
+    if (!id) return { ok: false, error, leftoverRequestId: null }
+    try {
+      await cancel(id)
+      return { ok: false, error, leftoverRequestId: null }
+    } catch (cancelError) {
+      const code = cancelError?.details?.code
+      if (code === 'already-completed') return { ok: true, id, recovered: true }
+      if (String(cancelError?.code || '').endsWith('not-found')) return { ok: false, error, leftoverRequestId: null }
+      return { ok: false, error, leftoverRequestId: id, cancelError }
     }
-    return { ok: false, error, cleanupFailed, leftoverRequestId }
   }
+}
+
+// 取消/完成 callable 的錯誤 → 使用者看得懂的訊息
+export function describeUploadError(err) {
+  const code = err?.details?.code
+  if (code === 'already-completed') return '這筆需求的附件其實已經上傳完成，請重新整理頁面。'
+  if (code === 'cleanup-incomplete') return '附件檔案暫時清不乾淨，需求已先保留在「取消中」。請稍後再按一次，系統會從中斷的地方繼續清理。'
+  if (code === 'cancelled') return '這筆需求的上傳已經被取消，無法再完成。'
+  if (code === 'not-pending') return '這筆需求已經被審核，不能取消。'
+  if (code === 'invalid-flag' || code === 'invalid-state') return '這筆需求的附件狀態異常，請通知主管處理。'
+  if (code === 'missing-object' || code === 'unlisted-objects' || code === 'count-mismatch' || code === 'invalid-object-size') return '上傳的檔案與清單不一致，請重新送出。'
+  return err?.message || String(err?.code || '操作失敗，請稍後再試')
 }
 
 // ── 編輯時偵測「別的視窗已經改過附件」 ────────────────────────────────────────
@@ -121,12 +138,21 @@ export function assertAttachmentsUnchanged(currentData, expectedAttachments) {
   }
 }
 
-// ── 附件沒上傳完的需求(pendingAttachments > 0)在畫面上的狀態 ──────────────────────
-// 'none' 沒有鎖；'uploading' 剛建立不久，可能還有分頁正在上傳；'stale' 超過一段時間仍沒存完——
-// 通常是上傳到一半關了分頁/斷線，這時才開放提交人刪除這筆未完成的需求(附件欄位一定是空的，規則允許提交人刪)。
+// ── 附件沒上傳完的需求(pendingAttachments)在畫面上的狀態 ──────────────────────
+// 狀態判斷與後端、Firestore 規則同一套(attachmentLockState)：
+//   'none'       沒有鎖(沒有欄位的舊資料，或剛好是 0)
+//   'uploading'  上傳中，且建立不到 10 分鐘
+//   'stale'      上傳中，但超過 10 分鐘仍沒存完 —— 通常是上傳到一半關了分頁/斷線。
+//   'cancelling' 已取消、檔案清理進行中或失敗待重試
+//   'invalid'    旗標異常(任何操作都不放行)
+// 10 分鐘只是畫面提醒與「顯示取消按鈕」的資格，**不是**上傳已停止的證據：真正阻止後續回填的是後端取消時取得的取消權，
+// 所以就算另一個分頁還在上傳，取消也不會留下指向已刪檔案的需求(那個分頁的回填會被拒)。
 export const STALE_UPLOAD_MS = 10 * 60 * 1000
 export function pendingUploadState(request, nowMs) {
-  if (!(Number(request?.pendingAttachments) > 0)) return 'none'
+  const state = attachmentLockState(request)
+  if (state === 'settled') return 'none'
+  if (state === 'cancelling') return 'cancelling'
+  if (state === 'invalid') return 'invalid'
   const created = typeof request?.createdAt?.toMillis === 'function' ? request.createdAt.toMillis() : NaN
   if (!Number.isFinite(created)) return 'uploading' // 本機剛寫入、伺服器時間還沒回來
   return nowMs - created > STALE_UPLOAD_MS ? 'stale' : 'uploading'

@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import Icon from '../components/Icon'
 import { useNavigate, useParams } from 'react-router-dom'
-import { collection, addDoc, updateDoc, getDoc, deleteDoc, doc, serverTimestamp, runTransaction } from 'firebase/firestore'
+import { collection, addDoc, getDoc, doc, serverTimestamp, runTransaction } from 'firebase/firestore'
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
-import { db, storage } from '../firebase'
+import { httpsCallable } from 'firebase/functions'
+import { db, storage, functions } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
 import { REGIONS, DOC_TYPES, MAX_ATTACHMENT_MB, MAX_ATTACHMENT_COUNT } from '../utils/requestConstants'
 import { attachmentKey, markRemoved, unmarkRemoved, keptAttachments, removedAttachments, commitWithDeferredDeletion } from '../utils/attachmentDraft'
 import { getSafeAttachmentUrl, resolveSafeAttachmentPath } from '../utils/attachmentUrl'
 import { URGENT_LEAD_DAYS, dateStr, toLocalDateStr, leadDays, isAutoUrgent } from '../utils/requestUrgency'
-import { createUploadTracker, uploadAttachments, submitNewRequest, safeStorageFileName, assertAttachmentsUnchanged, pendingUploadState } from '../utils/requestUpload'
+import { createUploadTracker, uploadAttachments, submitNewRequest, safeStorageFileName, assertAttachmentsUnchanged, pendingUploadState, describeUploadError } from '../utils/requestUpload'
 
+// 新需求的附件完成回填與取消都由可信後端處理(見 functions/requestUploads.js)：客戶端不能自己歸零 pendingAttachments，也不自己刪檔案或刪未完成的需求
+const completeAttachmentsFn = httpsCallable(functions, 'completeRequestAttachments')
+const cancelUploadFn = httpsCallable(functions, 'cancelRequestUpload')
 const MAX_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024
 const empty = { urgent: false, region: '', projectName: '', docTypes: [], dueDate: '', description: '' }
 
@@ -140,16 +144,27 @@ export default function RequestNewPage() {
     if (form.docTypes.length === 0) { setError('請至少勾選一個稿件類型'); return }
     if (!form.dueDate) { setError('請選擇交期'); return }
     setSaving(true)
-    // 上一次失敗留下的半成品需求：先清掉，清不掉就停下來(不再多建一筆)
+    // 上一次失敗留下的半成品需求：先請後端取消(取得取消權、清檔案、刪需求)，取消不掉就停下來(不再多建一筆)
     if (leftoverRef.current) {
       try {
-        await deleteDoc(doc(db, 'requests', leftoverRef.current))
+        await cancelUploadFn({ requestId: leftoverRef.current })
         leftoverRef.current = null
       } catch (cleanupErr) {
-        console.error('清理上一次失敗留下的半成品需求失敗', cleanupErr)
-        setError('上一次送出失敗留下了一筆未完成的需求，目前無法清除。請稍後再按一次送出；若一直失敗請通知主管。')
-        setSaving(false)
-        return
+        const code = cleanupErr?.details?.code
+        if (code === 'already-completed') { // 上一次其實已經完成(回應遺失)，不要再建第二筆
+          leftoverRef.current = null
+          setDone(true)
+          setTimeout(() => navigate('/my-requests'), 1200)
+          return
+        }
+        if (String(cleanupErr?.code || '').endsWith('not-found')) {
+          leftoverRef.current = null
+        } else {
+          console.error('清理上一次失敗留下的半成品需求失敗', cleanupErr)
+          setError('上一次送出失敗留下了一筆未完成的需求，目前無法清除：' + describeUploadError(cleanupErr) + ' 請稍後再按一次送出；若一直失敗請通知主管。')
+          setSaving(false)
+          return
+        }
       }
     }
     const fields = {
@@ -188,8 +203,8 @@ export default function RequestNewPage() {
       return
     }
 
-    // 新需求:先建立(pendingAttachments = 要上傳的檔數，附件存好之前主管/代理人不能審核)→ 上傳 → 寫回並歸零。
-    // 失敗收尾(先清 Storage、再刪需求文件，順序見 submitNewRequest 的說明)都在 submitNewRequest 裡。
+    // 新需求:先建立(pendingAttachments = 要上傳的檔數，附件存好之前主管/代理人不能審核)→ 上傳 → 呼叫後端完成回填。
+    // 任何一步失敗都請後端取消(先取得取消權、再清這次上傳的檔案、最後刪需求)，見 submitNewRequest。
     const result = await submitNewRequest({
       fileCount: files.length,
       createRequest: async (pending) => (await addDoc(collection(db, 'requests'), {
@@ -201,13 +216,14 @@ export default function RequestNewPage() {
         status: 'pending',
         createdAt: serverTimestamp(),
       })).id,
-      removeRequest: (id) => deleteDoc(doc(db, 'requests', id)),
-      makeTracker: newTracker,
+      // 只記路徑(確保都在這筆需求的資料夾底下)；刪檔案由後端取消流程負責，客戶端不刪
+      makeTracker: (id) => createUploadTracker(id, async () => {}),
       uploadAll: (id, tracker) => uploadFiles(id, tracker),
-      settle: (id, uploaded) => {
+      complete: (id, uploaded) => {
         setUploadMsg('儲存中…')
-        return updateDoc(doc(db, 'requests', id), { attachments: uploaded, pendingAttachments: 0 })
+        return completeAttachmentsFn({ requestId: id, attachments: uploaded.map(({ name, storagePath }) => ({ name, storagePath })) })
       },
+      cancel: (id) => cancelUploadFn({ requestId: id }),
     })
     if (result.ok) {
       setDone(true)
@@ -215,10 +231,9 @@ export default function RequestNewPage() {
       return
     }
     console.error(result.error)
-    if (result.cleanupFailed.length > 0) console.error('回收上傳失敗的附件時發生錯誤(可能留下孤兒檔案)', result.cleanupFailed)
     if (result.leftoverRequestId) {
-      console.error('清理失敗的半成品需求文件失敗')
-      leftoverRef.current = result.leftoverRequestId // 下一次送出會先清掉它，不會再多建一筆
+      console.error('取消未完成的需求失敗(需求保留，下一次送出會先重試取消)', result.cancelError)
+      leftoverRef.current = result.leftoverRequestId // 下一次送出會先取消它，不會再多建一筆
     }
     setError('送出失敗：' + friendlyError(result.error))
     setSaving(false)
@@ -235,7 +250,7 @@ export default function RequestNewPage() {
     })
   }
 
-  const friendlyError = (e) => (e?.code === 'attachments-changed' || e?.code === 'request-missing' ? e.message : (e?.code || e?.message))
+  const friendlyError = (e) => (e?.code === 'attachments-changed' || e?.code === 'request-missing' ? e.message : (e?.details?.code ? describeUploadError(e) : (e?.code || e?.message)))
 
   if (loading) return <div className="p-8 text-gray-500 text-sm">載入中…</div>
 

@@ -61,8 +61,10 @@ service cloud.firestore {
     // 並且在這份規則裡完全不允許客戶端直接寫這些欄位——不然舊版畫面或自行呼叫 SDK 就能繞過驗證。
     // 這裡只保留不需要查人的「駁回」。
 
-    // 附件是否已經全部存好：新需求建立時 pendingAttachments = 要上傳的檔案數，全部存完才歸零；
-    // 沒有這個欄位的舊需求視為已完成。審核(核准、駁回)都要先過這一關。
+    // 附件是否已經全部存好：新需求建立時 pendingAttachments = 要上傳的檔案數，只有可信後端(callable completeRequestAttachments，
+    // 驗證筆數、路徑、Storage 物件都在之後)才能把它歸零；客戶端完全不能改這個欄位。取消(callable cancelRequestUpload)
+    // 也由後端處理。沒有這個欄位的舊需求視為已完成；任何異常的值(null、字串、負數…)都不等於 0，一律不放行。
+    // 審核(核准、駁回)都要先過這一關，語意與 functions/requestReview.js 的 attachmentLockState === 'settled' 一致。
     function attachmentsSettled() {
       return resource.data.get('pendingAttachments', 0) == 0;
     }
@@ -141,15 +143,6 @@ service cloud.firestore {
         && (atts.size() < 8  || isValidAttachment(atts[7], requestId))
         && (atts.size() < 9  || isValidAttachment(atts[8], requestId))
         && (atts.size() < 10 || isValidAttachment(atts[9], requestId));
-    }
-
-    // 提交人在待審核時更新 pendingAttachments：不變，或「歸零且附件筆數已達原本要上傳的數量」(附件 metadata 與歸零
-    // 要在同一次寫入)。不能自己把它從 0 改成大於 0，也不能沒存完附件就歸零。
-    function pendingAttachmentsMayChange() {
-      let before = resource.data.get('pendingAttachments', 0);
-      let after = request.resource.data.get('pendingAttachments', 0);
-      return after == before
-        || (after == 0 && request.resource.data.get('attachments', []).size() >= before);
     }
 
     // ccPlanners(核准/事後編輯時可另外勾選 CC 的 planner 清單)：這裡只驗證型別、上限(10 筆)、
@@ -256,8 +249,10 @@ service cloud.firestore {
               && resource.data.submittedBy == email()
               && resource.data.status == 'pending'
               && request.resource.data.status == 'pending'
-              && changedOnly(['urgent', 'region', 'projectName', 'docTypes', 'dueDate', 'description', 'attachments', 'pendingAttachments'])
-              && pendingAttachmentsMayChange()
+              // pendingAttachments 不在可改欄位裡(客戶端不能解鎖或加鎖)；附件還沒存完(鎖住或取消中)的需求，提交人整份都不能改，
+              // 完成回填與取消只能走可信後端。舊需求(沒有這個欄位)與已歸零的需求照常可以編輯，包含更換附件。
+              && attachmentsSettled()
+              && changedOnly(['urgent', 'region', 'projectName', 'docTypes', 'dueDate', 'description', 'attachments'])
               && request.resource.data.projectName is string && request.resource.data.projectName.size() > 0
               && request.resource.data.region is string && request.resource.data.region.size() > 0
               && request.resource.data.get('docTypes', []) is list
@@ -288,17 +283,16 @@ service cloud.firestore {
               && request.resource.data.description is string
               && request.resource.data.urgent is bool);
 
-      // manager 可刪任何需求；提交人只能刪自己「剛建立、還沒有任何附件」的 pending 需求 ——
-      // 這只是給 RequestNewPage 建立需求失敗時的回滾用(見該檔案 handleSubmit 的錯誤處理):
-      // addDoc 先建立 attachments:[] 的需求文件，若後續上傳/寫入附件失敗就要能刪掉這個半成品，
-      // 不然使用者重試會產生重複的空需求。attachments.size()==0 這個條件精確對應「回滾當下」
-      // 這個文件唯一可能的狀態(還沒成功寫過任何附件)，同時擋掉刪除「已經有附件、已審核、
-      // 或別人送出」的需求 —— 這些情況一律只有 manager 能刪。
+      // manager 可刪任何需求；提交人只能刪自己「沒有附件、附件鎖已解除(或舊資料沒有這個欄位)」的 pending 需求。
+      // 附件還沒存完(pendingAttachments 不為 0，包含取消中與異常旗標)的需求，提交人不能自己刪：
+      // 取消必須走 callable cancelRequestUpload，由後端先取得取消權、阻止後續回填，再清理屬於這次上傳的檔案，
+      // 否則另一個分頁剛好完成回填時，會留下指向已刪檔案的需求。
       allow delete: if isManager()
         || isSelfCreatedOwner()
         || (whitelisted()
             && resource.data.submittedBy == email()
             && resource.data.status == 'pending'
+            && attachmentsSettled()
             && resource.data.attachments.size() == 0);
     }
 

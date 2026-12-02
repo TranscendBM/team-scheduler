@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
-  isValidDateString, normalizeDesignerList, designerEligibility, attachmentsReady,
+  isValidDateString, normalizeDesignerList, designerEligibility, attachmentsReady, attachmentLockState,
   delegationWindow, isDelegatedAt, findConflicts, validateReviewDraft, buildEditChanges, buildApprovePayload,
-  applySimilarDesigners, describeReviewError, delegationStartDay, delegationEndDay, nextDelegationChangeMs,
+  applySimilarDesigners, describeReviewError, editDraft, dropConflictFields, delegationStartDay, delegationEndDay, nextDelegationChangeMs,
 } from '../../src/utils/requestReview'
 
 const ts = (iso) => ({ toMillis: () => Date.parse(iso) })
@@ -35,12 +35,28 @@ describe('normalizeDesignerList / designerEligibility', () => {
   })
 })
 
-describe('attachmentsReady', () => {
-  it('pendingAttachments > 0 不能審核；0 或沒有這個欄位(舊資料)可以', () => {
-    expect(attachmentsReady({ pendingAttachments: 2 })).toBe(false)
+describe('attachmentsReady / attachmentLockState — 審核、完成、取消共用的附件鎖判斷', () => {
+  it('只有「確實沒有 pendingAttachments 欄位的舊資料」或剛好是 0 才算已存好', () => {
     expect(attachmentsReady({ pendingAttachments: 0 })).toBe(true)
     expect(attachmentsReady({})).toBe(true)
-    expect(attachmentsReady(null)).toBe(true)
+    expect(attachmentLockState({})).toBe('settled')
+    expect(attachmentLockState({ pendingAttachments: 0 })).toBe('settled')
+  })
+  it('1~10 的整數 = 上傳中；有取消標記 = 取消中；兩者都不能審核', () => {
+    for (const n of [1, 2, 10]) {
+      expect(attachmentLockState({ pendingAttachments: n })).toBe('uploading')
+      expect(attachmentsReady({ pendingAttachments: n })).toBe(false)
+      expect(attachmentLockState({ pendingAttachments: n, cancelRequestedAt: { seconds: 1 } })).toBe('cancelling')
+      expect(attachmentsReady({ pendingAttachments: n, cancelRequestedAt: { seconds: 1 } })).toBe(false)
+    }
+  })
+  it('異常旗標(null、字串、布林、負數、小數、超過上限)與非物件一律是 invalid，不放行 —— 跟 Firestore 規則的 attachmentsSettled 一致', () => {
+    for (const bad of [null, '0', '2', true, false, -1, 0.5, 1.5, 11, 100, NaN]) {
+      expect(attachmentLockState({ pendingAttachments: bad })).toBe('invalid')
+      expect(attachmentsReady({ pendingAttachments: bad })).toBe(false)
+    }
+    expect(attachmentsReady(null)).toBe(false)
+    expect(attachmentsReady(undefined)).toBe(false)
   })
 })
 
@@ -139,37 +155,98 @@ describe('validateReviewDraft', () => {
   })
 })
 
-describe('buildEditChanges — 只送這次真的改了的欄位', () => {
+// 用 editDraft 模擬 ReviewPage 的操作：每個修改都以「當下的需求」呼叫，跟畫面上 setField(r, patch) 一樣
+const editedBy = (request, ...edits) => edits.reduce((d, patch) => editDraft(d, request, patch), undefined)
+
+describe('buildEditChanges — 只送使用者真的改了的欄位，base 是開始改那一刻的原始值', () => {
   const req = { assignedDesigners: ['a@x.com'], ccPlanners: [], dueDate: '2026-12-01', comment: '舊', reviewNote: '備註' }
-  const same = { designers: ['a@x.com'], ccPlanners: [], dueDate: '2026-12-01', comment: '舊', note: '備註' }
-  it('沒改任何東西 → 空', () => {
-    expect(buildEditChanges(req, same)).toEqual({ changes: {}, base: {} })
+  it('沒碰任何欄位 → 空', () => {
+    expect(buildEditChanges(undefined)).toEqual({ changes: {}, base: {} })
+    expect(buildEditChanges({})).toEqual({ changes: {}, base: {} })
   })
-  it('只改交期 → 只有 dueDate，並帶編輯當下看到的舊值', () => {
-    expect(buildEditChanges(req, { ...same, dueDate: '2026-12-15' })).toEqual({
+  it('只改交期 → 只有 dueDate，並帶改之前看到的舊值', () => {
+    expect(buildEditChanges(editedBy(req, { dueDate: '2026-12-15' }))).toEqual({
       changes: { dueDate: '2026-12-15' }, base: { dueDate: '2026-12-01' },
     })
   })
+  it('改了又改回原始值 → 不算變更，不會送出', () => {
+    expect(buildEditChanges(editedBy(req, { dueDate: '2026-12-15' }, { dueDate: '2026-12-01' }))).toEqual({ changes: {}, base: {} })
+  })
   it('名單只是順序不同不算變更；內容不同才算', () => {
     const two = { ...req, assignedDesigners: ['a@x.com', 'b@x.com'] }
-    expect(buildEditChanges(two, { ...same, designers: ['b@x.com', 'a@x.com'] }).changes).toEqual({})
-    const r = buildEditChanges(req, { ...same, designers: ['a@x.com', 'b@x.com'] })
+    expect(buildEditChanges(editedBy(two, { designers: ['b@x.com', 'a@x.com'] })).changes).toEqual({})
+    const r = buildEditChanges(editedBy(req, { designers: ['a@x.com', 'b@x.com'] }))
     expect(r.changes).toEqual({ assignedDesigners: ['a@x.com', 'b@x.com'] })
     expect(r.base).toEqual({ assignedDesigners: ['a@x.com'] })
   })
   it('文字欄位去頭尾空白後再比；舊資料沒有該欄位視為空字串', () => {
-    expect(buildEditChanges({ ...req, comment: undefined }, { ...same, comment: '  ' }).changes).toEqual({})
-    expect(buildEditChanges(req, { ...same, comment: ' 新 ' }).changes).toEqual({ comment: '新' })
+    expect(buildEditChanges(editedBy({ ...req, comment: undefined }, { comment: '  ' })).changes).toEqual({})
+    expect(buildEditChanges(editedBy(req, { comment: ' 新 ' })).changes).toEqual({ comment: '新' })
+  })
+  it('原始值在第一次修改那一刻固定，之後即時更新的需求不會改掉它', () => {
+    const d1 = editedBy(req, { dueDate: '2026-12-15' })
+    const live = { ...req, dueDate: '2026-12-20' } // 別人在這中間改了交期，onSnapshot 更新了需求
+    const d2 = editDraft(d1, live, { dueDate: '2026-12-16' }) // 使用者繼續改同一個欄位
+    expect(d2.orig.dueDate).toBe('2026-12-01')
+    expect(buildEditChanges(d2).base).toEqual({ dueDate: '2026-12-01' })
+  })
+  it('沒改過的欄位不進 orig，所以之後它變成別人的新值也不會被當成自己的修改送出', () => {
+    const d = editedBy(req, { comment: '新注意事項' })
+    expect(Object.keys(d.orig)).toEqual(['comment'])
+    expect(Object.keys(buildEditChanges(d).changes)).toEqual(['comment'])
+  })
+})
+
+describe('並行編輯(前端實際產生的 payload)：A 開始編輯、B 先存、A 收到即時更新後才存', () => {
+  const live0 = { assignedDesigners: ['a@x.com'], ccPlanners: [], dueDate: '2026-12-01', comment: '舊', reviewNote: '備註' }
+  it('同一欄位：A 的 base 是 B 儲存前的值，所以伺服端比得出衝突(findConflicts)，B 的值得以保留', () => {
+    const draftA = editedBy(live0, { dueDate: '2026-12-15' }) // A 開始改交期
+    const afterB = { ...live0, dueDate: '2026-12-20' }        // B 存了同一欄位，A 的畫面收到即時更新
+    const { changes, base } = buildEditChanges(draftA)       // A 儲存：payload 由前端產生
+    expect(changes).toEqual({ dueDate: '2026-12-15' })
+    expect(base).toEqual({ dueDate: '2026-12-01' })
+    expect(findConflicts(afterB, base, Object.keys(changes))).toEqual(['dueDate'])
+  })
+  it('舊寫法(儲存時才用即時資料當 base)比不出衝突 —— 這就是被修掉的錯誤', () => {
+    const afterB = { ...live0, dueDate: '2026-12-20' }
+    const oldBase = { dueDate: afterB.dueDate } // 以前 base 取自即時更新後的需求
+    expect(findConflicts(afterB, oldBase, ['dueDate'])).toEqual([])
+  })
+  it('不同欄位：A 只送自己改的欄位，B 改的欄位不在 changes 裡，各自保留', () => {
+    const draftA = editedBy(live0, { comment: 'A 的注意事項' })
+    const afterB = { ...live0, dueDate: '2026-12-20' } // B 改了交期
+    const { changes, base } = buildEditChanges(draftA)
+    expect(Object.keys(changes)).toEqual(['comment'])
+    expect(findConflicts(afterB, base, Object.keys(changes))).toEqual([])
+  })
+  it('衝突後：衝突欄位的草稿與原始值都丟掉(畫面顯示最新值)，沒衝突的欄位保留；重新修改時以最新值為新基準', () => {
+    const draftA = editedBy(live0, { dueDate: '2026-12-15' }, { comment: 'A 的注意事項' })
+    const dropped = dropConflictFields(draftA, ['dueDate'])
+    expect(dropped.dueDate).toBeUndefined()
+    expect(dropped.orig.dueDate).toBeUndefined()
+    expect(dropped.comment).toBe('A 的注意事項')
+    expect(dropped.orig.comment).toBe('舊')
+    const afterB = { ...live0, dueDate: '2026-12-20' }
+    const again = editDraft(dropped, afterB, { dueDate: '2026-12-25' })
+    expect(again.orig.dueDate).toBe('2026-12-20')
   })
 })
 
 describe('buildApprovePayload', () => {
-  it('送完整的審核表單，base 只帶交期', () => {
-    const p = buildApprovePayload({ dueDate: '2026-12-01' }, { designers: ['a@x.com'], ccPlanners: ['p@x.com'], dueDate: '2026-12-02', comment: ' c ', note: ' n ' })
-    expect(p).toEqual({
+  const effective = { designers: ['a@x.com'], ccPlanners: ['p@x.com'], dueDate: '2026-12-02', comment: ' c ', note: ' n ' }
+  it('送完整的審核表單；沒改過交期 → base 是目前看到的交期', () => {
+    expect(buildApprovePayload({ dueDate: '2026-12-01' }, effective, undefined)).toEqual({
       changes: { assignedDesigners: ['a@x.com'], ccPlanners: ['p@x.com'], dueDate: '2026-12-02', comment: 'c', reviewNote: 'n' },
       base: { dueDate: '2026-12-01' },
     })
+  })
+  it('初次核准時手動改過交期：base 是開始改的那一刻的交期，之後提交人又改了交期也不會被換掉', () => {
+    const req = { dueDate: '2026-12-01' }
+    const raw = editedBy(req, { dueDate: '2026-12-10' })
+    const live = { dueDate: '2026-12-05' } // 提交人在審核人改交期之後又把交期改成 12/05
+    const p = buildApprovePayload(live, { ...effective, dueDate: '2026-12-10' }, raw)
+    expect(p.base).toEqual({ dueDate: '2026-12-01' })
+    expect(findConflicts(live, p.base, ['dueDate'])).toEqual(['dueDate']) // 伺服端會擋下並要求重新確認
   })
 })
 
