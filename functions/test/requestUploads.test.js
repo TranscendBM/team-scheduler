@@ -1488,7 +1488,7 @@ test('結案清理：仍被引用但沒有可信 generation → 整筆不動手�
   }
 })
 
-test('結案清理：manual 保護記錄的複本(即使附件紀錄有 generation)→ 不刪、不清空附件清單；其他複本也不動；Firestore 連結仍可下載', async () => {
+test('結案清理：manual 保護記錄的複本(即使附件紀錄有 generation)→ 該複本不刪、紀錄保留、不標記已清理；沒受保護的另一個照常刪除並移除紀錄；保留的連結仍可下載', async () => {
   const snap = await completedRequest('r', 2)
   const [a0] = snap.attachments
   await setPending('r', [{ path: a0.storagePath, generation: a0.generation, retry: 'manual', reason: 'generation-mismatch' }])
@@ -1496,12 +1496,15 @@ test('結案清理：manual 保護記錄的複本(即使附件紀錄有 generati
   const { s, calls } = spied(strictStorage)
   const out = await runCleanupOldAttachments({ firestoreDb: db, storage: s })
   assert.equal(out.cleaned, 0)
-  assert.deepEqual(calls.remove, [])
+  assert.deepEqual(finalRemoves(calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[snap.attachments[1].storagePath, snap.attachments[1].generation]], '只處理沒受保護的那個，manual 的不送刪除')
   const r = await getRequest('r')
-  assert.equal(r.attachments.length, 2)
+  assert.deepEqual(r.attachments.map((a) => a.storagePath), [a0.storagePath])
   assert.equal(r.attachmentsPurgedAt, undefined)
   assert.equal(r.pendingFinalCleanup.length, 1)
-  await assertDownloads('r', ['content-0', 'content-1'])
+  assert.equal(await readObject(a0.storagePath), 'content-0')
+  const dl = await download(a0.url)
+  assert.equal(dl.status, 200)
+  assert.equal(dl.body, 'content-0')
 })
 
 test('結案清理：暫時性失敗 → 不清空附件清單；下次重跑(恢復後)才清乾淨並標記；再重跑安全(不送刪除)', async () => {
@@ -1525,7 +1528,7 @@ test('結案清理：暫時性失敗 → 不清空附件清單；下次重跑(�
   assert.deepEqual(again.calls.remove, [])
 })
 
-test('結案清理：清理期間附件清單被改動 → 不用舊快照覆蓋(放棄標記)，新的附件清單保留；下次重跑才處理', async () => {
+test('結案清理：清理期間附件清單被改動(舊版斷言改為合併語意)→ 新的附件不被舊快照覆蓋', async () => {
   const snap = await completedRequest('r', 1)
   await completeLongAgo('r')
   const att = snap.attachments[0]
@@ -1534,5 +1537,106 @@ test('結案清理：清理期間附件清單被改動 → 不用舊快照覆蓋
   assert.equal((await runCleanupOldAttachments({ firestoreDb: db, storage: racing })).cleaned, 0)
   const r = await getRequest('r')
   assert.equal(r.attachmentsPurgedAt, undefined)
-  assert.deepEqual(r.attachments.map((a) => a.storagePath).sort(), [att.storagePath, extra.storagePath].sort(), '新資料沒有被舊快照覆蓋')
+  assert.deepEqual(r.attachments.map((a) => a.storagePath), [extra.storagePath], '原附件已處理、紀錄移除；新增的附件沒有被舊快照覆蓋')
+})
+
+// ── 結案清理：部分成功時只移除已處理的附件紀錄(逐一處理，交易合併回目前清單) ─────────────────────────
+// 例：A 真的刪除成功、B 回 503 → A 的物件與紀錄都移除，B 的紀錄與連結保留、整筆還沒標記已清理；B 恢復後重跑只處理 B。
+const failPaths = (base, paths, make) => ({ ...base, remove: async (p, o) => { if (paths.includes(p)) throw make(); return base.remove(p, o) } })
+const err503 = () => Object.assign(new Error('503 Service Unavailable'), { code: 503 })
+
+test('結案清理(實際 runCleanupOldAttachments)：A 刪除成功、B 回 503 → A 的物件與附件紀錄移除；B 紀錄仍在且原連結仍可下載；尚未 attachmentsPurgedAt；B 恢復後重跑只處理 B，再重跑不送刪除', async () => {
+  const snap = await completedRequest('r', 2)
+  const [A, B] = snap.attachments
+  const urlB = B.url
+  await completeLongAgo('r')
+
+  // 第一次：B 故障
+  const first = spied(failPaths(strictStorage, [B.storagePath], err503))
+  const out1 = await runCleanupOldAttachments({ firestoreDb: db, storage: first.s })
+  assert.equal(out1.cleaned, 0, '還有附件沒處理，不算清理完成')
+  let r = await getRequest('r')
+  assert.deepEqual(r.attachments.map((a) => a.storagePath), [B.storagePath], 'A 的紀錄已移除、B 的原紀錄保留')
+  assert.deepEqual(r.attachments[0], B, 'B 的紀錄完全沒被改動')
+  assert.equal(r.attachmentsPurgedAt, undefined)
+  assert.ok(!(await objectsOf('r')).includes(A.storagePath), 'A 的物件已刪')
+  assert.ok((await objectsOf('r')).includes(B.storagePath))
+  const dl = await download(urlB)
+  assert.equal(dl.status, 200)
+  assert.equal(dl.body, 'content-1')
+  assert.ok((await storage.stat(B.storagePath)).tokens.includes(tokenOf(urlB)))
+  const gens = new Map([[A.storagePath, A.generation], [B.storagePath, B.generation]])
+  for (const c of finalRemoves(first.calls)) assert.equal(c.opts?.ifGenerationMatch, gens.get(c.path), '每個 final/ 刪除都帶原先記錄的 generation')
+  assert.deepEqual(finalRemoves(first.calls).map((c) => c.path).sort(), [A.storagePath, B.storagePath].sort())
+
+  // 第二次：B 恢復，只處理 B
+  const second = spied(strictStorage)
+  const out2 = await runCleanupOldAttachments({ firestoreDb: db, storage: second.s })
+  assert.equal(out2.cleaned, 1)
+  assert.deepEqual(finalRemoves(second.calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[B.storagePath, B.generation]], '只處理 B，帶 B 原先記錄的 generation')
+  r = await getRequest('r')
+  assert.deepEqual(r.attachments, [])
+  assert.ok(r.attachmentsPurgedAt)
+  assert.deepEqual(await objectsOf('r'), [])
+
+  // 第三次：沒有東西可刪
+  const third = spied(strictStorage)
+  assert.equal((await runCleanupOldAttachments({ firestoreDb: db, storage: third.s })).cleaned, 0)
+  assert.deepEqual(third.calls.remove, [])
+})
+
+test('結案清理：檔案已刪但 Firestore 更新沒成功 → 重跑補齊紀錄(物件已確認不存在)，不再送刪除，也不刪到其他附件', async () => {
+  const snap = await completedRequest('r', 2)
+  const [A, B] = snap.attachments
+  await completeLongAgo('r')
+  await storage.remove(A.storagePath) // 上次排程：A 已刪，但紀錄沒來得及更新
+  const { s, calls } = spied(strictStorage)
+  const out = await runCleanupOldAttachments({ firestoreDb: db, storage: s })
+  assert.equal(out.cleaned, 1)
+  assert.deepEqual(finalRemoves(calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[B.storagePath, B.generation]], '只刪 B，A 已不存在不再送刪除')
+  const r = await getRequest('r')
+  assert.deepEqual(r.attachments, [])
+  assert.ok(r.attachmentsPurgedAt)
+})
+
+test('結案清理：A 刪除成功、B 版本不符(412) → 只移除 A 的紀錄；B 物件與紀錄、連結保留；B 沒有被無條件刪除', async () => {
+  const snap = await completedRequest('r', 2)
+  const [A, B] = snap.attachments
+  await completeLongAgo('r')
+  await putObject(B.storagePath, 'B replaced by a new version')
+  const { s, calls } = spied(strictStorage)
+  const out = await runCleanupOldAttachments({ firestoreDb: db, storage: s })
+  assert.equal(out.cleaned, 0)
+  const r = await getRequest('r')
+  assert.deepEqual(r.attachments.map((a) => a.storagePath), [B.storagePath])
+  assert.equal(r.attachmentsPurgedAt, undefined)
+  assert.equal(await readObject(B.storagePath), 'B replaced by a new version')
+  assert.ok(finalRemoves(calls).every((c) => c.opts?.ifGenerationMatch))
+  assert.ok(!(await objectsOf('r')).includes(A.storagePath))
+})
+
+test('結案清理：清理期間並行新增附件 → 只移除已處理且仍一致的紀錄，新增的附件保留，不標記已清理(不用舊快照覆蓋)', async () => {
+  const snap = await completedRequest('r', 2)
+  const [A, B] = snap.attachments
+  await completeLongAgo('r')
+  const extra = { name: 'late.pdf', url: 'https://example.com/late', size: 1, storagePath: P('r', 8, 'late.pdf'), generation: '777' }
+  let once = true
+  const racing = { ...strictStorage, remove: async (p, o) => { if (once) { once = false; await db.collection('requests').doc('r').update({ attachments: FieldValue.arrayUnion(extra) }) } return strictStorage.remove(p, o) } }
+  assert.equal((await runCleanupOldAttachments({ firestoreDb: db, storage: racing })).cleaned, 0)
+  const r = await getRequest('r')
+  assert.deepEqual(r.attachments.map((a) => a.storagePath), [extra.storagePath])
+  assert.equal(r.attachmentsPurgedAt, undefined)
+  assert.ok(![A, B].some((a) => r.attachments.some((x) => x.storagePath === a.storagePath)))
+})
+
+test('結案清理：清理期間附件被替換(同路徑但紀錄不一致) → 不移除新的紀錄', async () => {
+  const snap = await completedRequest('r', 1)
+  const [A] = snap.attachments
+  await completeLongAgo('r')
+  const replaced = { ...A, generation: '999', url: A.url + '&v=2' }
+  const racing = { ...strictStorage, remove: async (p, o) => { await db.collection('requests').doc('r').update({ attachments: [replaced] }); return strictStorage.remove(p, o) } }
+  assert.equal((await runCleanupOldAttachments({ firestoreDb: db, storage: racing })).cleaned, 0)
+  const r = await getRequest('r')
+  assert.deepEqual(r.attachments, [replaced], '新紀錄(不是清理的原附件)原樣保留')
+  assert.equal(r.attachmentsPurgedAt, undefined)
 })

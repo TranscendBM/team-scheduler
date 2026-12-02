@@ -541,18 +541,12 @@ function trustedFinals(requestId, data, { includeReferenced }) {
 // → { listed, deleted, failed(暫時性失敗，可重試), kept[{ path, reason, source? }] }(kept = 保留，需人工確認)
 //   kept[].referenced：這個物件是否仍被 data.attachments[] 引用(和「有沒有可信 generation」是兩件事：被引用但沒有可信版本、版本不符、manual 保護、暫時性失敗，都是「仍被引用而保留」)
 //   記錄是 manual(或舊格式)的路徑一律受保護：就算附件紀錄上有 generation 也不刪。
-export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false, blockOnReferencedKept = false } = {}) {
+export async function clearRequestObjects(storage, requestId, data, { includeReferenced = false } = {}) {
   const listed = (await storage.list(attachmentFolder(requestId))).map((o) => o.path)
   const evidence = trustedFinals(requestId, data, { includeReferenced })
   const referenced = new Set((Array.isArray(data?.attachments) ? data.attachments : []).map((a) => attPath(a, requestId)).filter(Boolean))
   const manual = new Set((Array.isArray(data?.pendingFinalCleanup) ? data.pendingFinalCleanup : []).filter((e) => e && e.retry !== 'auto').map((e) => e.path))
   const res = { listed, deleted: [], failed: [], kept: [] }
-  // blockOnReferencedKept(結案清理)：已知「仍被引用卻刪不得」(manual 保護、沒有可信 generation)的，整筆不動手，避免附件清單留著指向已被刪掉物件的指標
-  if (blockOnReferencedKept) {
-    const blockers = listed.filter((p) => isFinalPath(requestId, p) && referenced.has(p) && (manual.has(p) || !evidence.get(p)))
-      .map((p) => ({ path: p, reason: manual.has(p) ? 'manual-protected' : 'no-trusted-generation', referenced: true }))
-    if (blockers.length > 0) { res.kept.push(...blockers); res.blocked = true; return res }
-  }
   for (const path of listed) {
     if (isTopLevelObject(requestId, path)) {
       try { await storage.remove(path); res.deleted.push(path) } catch { res.failed.push(path) }
@@ -610,31 +604,44 @@ export async function purgeDeletedRequestFiles(storage, requestId, data) {
   return clearRequestObjects(storage, requestId, data ?? {}, { includeReferenced: true })
 }
 
-// 結案後的附件清理(cleanupOldAttachments)：同樣只刪有明確依據的物件版本。有暫時性失敗、或已發布的複本版本對不上(保留)時回報 purged: false，
-// 呼叫端不能把 attachments 清空(否則唯一的指標會消失)；沒被引用而保留的孤兒 final/ 記為 manual。
-// 「仍被引用」與「有沒有可信 generation」分開判斷：只要有被引用的物件因缺少可信版本、版本不符、manual 保護或暫時性失敗而保留，就不能標成已清理。
+// 結案後的附件清理(cleanupOldAttachments)：同樣只刪有明確依據的物件版本，並**逐一**回報每個附件的處理結果。
+// settled = 可以從 Firestore 移除紀錄的附件(快照裡的原紀錄)：物件這次確認刪除了，或清理開始前就確認不存在(重跑時「檔案已刪、Firestore 還沒更新」就是這種)，
+// 或紀錄解不出屬於這筆需求的路徑(沒有任何物件可刪)。刪除失敗、結果不明、版本不符(412)、manual 保護、沒有可信 generation 的一律不在 settled：原紀錄與連結保留。
+// 「是否仍被引用」與「有沒有可信 generation」分開判斷；沒被引用的孤兒 final/ 另外記為 manual，不影響附件紀錄。
 export async function purgeCompletedRequestFiles(firestoreDb, storage, requestId, data) {
-  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true, blockOnReferencedKept: true })
-  if (!res.blocked) await reconcilePending(firestoreDb, requestId, res, data)
-  const blocked = res.failed.length > 0 || res.kept.some((k) => k.referenced)
-  return { ...res, purged: !blocked }
+  const res = await clearRequestObjects(storage, requestId, data, { includeReferenced: true })
+  await reconcilePending(firestoreDb, requestId, res, data)
+  const listed = new Set(res.listed)
+  const deleted = new Set(res.deleted)
+  const settled = (Array.isArray(data?.attachments) ? data.attachments : []).filter((a) => {
+    const p = attPath(a, requestId)
+    return !p || deleted.has(p) || !listed.has(p)
+  })
+  return { ...res, settled }
 }
 
-// 清理完成後才清空附件清單：交易裡重新讀，附件清單必須和清理用的快照完全一致(路徑、generation、url)，而且仍是 completed 且還沒清過，
-// 才寫入；清理期間被改動就放棄(舊快照不能覆蓋新資料)，下次排程重試。→ true(已標記為已清理) | false(放棄)
+// 把清理結果合併回目前的附件清單(交易，不用舊快照整份覆蓋)：只移除「已處理」且「目前紀錄仍和清理用的快照一致」(路徑、generation、url、名稱)的項目，
+// 清理期間並行新增或替換的附件、以及沒處理成功的附件都原樣保留。清單因此清空才設定 attachmentsPurgedAt。
+// → { removed(移除幾筆紀錄), remaining(還剩幾筆), purged(是否清空並標記) }
 const attachmentKey = (a) => `${a?.storagePath ?? ''}|${a?.generation ?? ''}|${a?.url ?? ''}|${a?.name ?? ''}`
-export async function markRequestPurged(firestoreDb, requestId, snapshotAttachments) {
+export async function settlePurgedAttachments(firestoreDb, requestId, settledAttachments) {
   const reqRef = firestoreDb.collection('requests').doc(requestId)
-  const want = (Array.isArray(snapshotAttachments) ? snapshotAttachments : []).map(attachmentKey).sort()
+  const settledKeys = new Set((Array.isArray(settledAttachments) ? settledAttachments : []).map(attachmentKey))
   return firestoreDb.runTransaction(async (tx) => {
     const snap = await tx.get(reqRef)
-    if (!snap.exists) return false
+    if (!snap.exists) return { removed: 0, remaining: 0, purged: false }
     const cur = snap.data()
-    if (cur.status !== 'completed' || cur.attachmentsPurgedAt) return false
-    const have = (Array.isArray(cur.attachments) ? cur.attachments : []).map(attachmentKey).sort()
-    if (have.length !== want.length || have.some((k, i) => k !== want[i])) return false
-    tx.update(reqRef, { attachments: [], attachmentsPurgedAt: FieldValue.serverTimestamp() })
-    return true
+    const list = Array.isArray(cur.attachments) ? cur.attachments : []
+    if (cur.status !== 'completed') return { removed: 0, remaining: list.length, purged: false }
+    const remaining = list.filter((a) => !settledKeys.has(attachmentKey(a)))
+    const removed = list.length - remaining.length
+    if (removed === 0 && remaining.length > 0) return { removed, remaining: remaining.length, purged: false }
+    if (remaining.length === 0) {
+      if (list.length > 0 || !cur.attachmentsPurgedAt) tx.update(reqRef, { attachments: [], attachmentsPurgedAt: FieldValue.serverTimestamp() })
+      return { removed, remaining: 0, purged: true }
+    }
+    tx.update(reqRef, { attachments: remaining })
+    return { removed, remaining: remaining.length, purged: false }
   })
 }
 

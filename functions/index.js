@@ -8,7 +8,7 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getStorage } from 'firebase-admin/storage'
 import { createMailer } from './mailer.cjs'
-import { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter, purgeDeletedRequestFiles, purgeCompletedRequestFiles, markRequestPurged } from './requestUploads.js'
+import { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter, purgeDeletedRequestFiles, purgeCompletedRequestFiles, settlePurgedAttachments } from './requestUploads.js'
 import {
   isValidDateString, normalizeDesignerList, normalizeCcList, designerEligibility,
   attachmentsReady, isDelegatedAt, findConflicts, MAX_TEXT_LENGTH,
@@ -1055,13 +1055,10 @@ export async function runCleanupOldAttachments({ firestoreDb = db, storage = upl
     if (!x.attachments || x.attachments.length === 0) continue
     try {
       const r = await purgeCompletedRequestFiles(firestoreDb, storage, d.id, x)
-      if (!r.purged) {
-        logger.warn('結案附件沒有清乾淨，保留附件清單，需人工確認或下次重試', { id: d.id, failed: r.failed, kept: r.kept })
-        continue
-      }
-      // 附件清單必須和清理用的快照一致才清空(清理期間被改動就放棄，下次重試)
-      if (!(await markRequestPurged(firestoreDb, d.id, x.attachments))) {
-        logger.warn('結案附件清單在清理期間被改動(或已被清理)，沒有標記為已清理，下次重試', { id: d.id })
+      // 只移除「已確認刪除或確認不存在、且目前紀錄仍和清理用快照一致」的附件紀錄(交易合併回目前清單)；其餘保留原紀錄與連結，全部處理完才標記已清理
+      const out = await settlePurgedAttachments(firestoreDb, d.id, r.settled)
+      if (!out.purged) {
+        logger.warn('結案附件只清理了一部分(或清單在清理期間被並行改動)，保留其餘附件紀錄，需人工確認或下次重試', { id: d.id, removedRecords: out.removed, remaining: out.remaining, failed: r.failed, kept: r.kept })
         continue
       }
       cleaned++
