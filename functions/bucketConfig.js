@@ -13,6 +13,8 @@ export const APPROVED_BUCKETS = Object.freeze({
   // 本機 Emulator 測試專案(npm run test:rules 與 Functions 單元測試)：bucket 名稱刻意和正式環境不同；
   // 與 Firebase CLI 對 demo 專案預設的 bucket(FIREBASE_CONFIG.storageBucket)一致
   'demo-team-scheduler-rules': 'demo-team-scheduler-rules.appspot.com',
+  // 獨立雲端測試專案(真實 Cloud Storage 驗收用)：只能對應它自己的 bucket，不得是正式 bucket
+  'team-scheduler-test': 'team-scheduler-test.firebasestorage.app',
 })
 
 export class StorageConfigError extends Error {

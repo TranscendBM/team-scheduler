@@ -1,6 +1,6 @@
 # 發稿流程修正：部署切換、回滾與舊版頁面行為
 
-分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `1526de5`(再上一輪 `61e20de`)，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
+分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `2aa1e62`(再上一輪 `1526de5`)，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
 本修訂：附件複本改成「每次操作獨占的路徑」(`final/{opId}-{序號}-{檔名}`)，已發布的複本在後端也不會被其他完成或編輯操作覆蓋；下載 token 只在發布前設定一次，與發布的物件一致；失敗清理只刪這次操作獨占、沒被引用的複本，結果或版本無法確認就保留並記錄待清理；回滾必須保留支援 `final/` 的 `previewFile`、`notifyOnAssign`、`notifyOnReassign`。
 本輪再補：編輯移除 `final/` 附件時，只刪「交易裡讀到的舊附件紀錄」上的物件版本(帶 generation 前置條件)；結案清理把「是否仍被引用」與「有沒有可信 generation」分開判斷，並**逐一**處理附件：只移除已確認刪除或確認不存在的附件紀錄(交易合併回目前清單)，部分成功時不會留下失效連結，也不會用舊快照覆蓋並行的新資料；**路徑無法安全解析的附件不算已清理**(無法解析路徑不等於物件不存在)，原紀錄與 URL 保留並記人工確認原因。
 
@@ -8,7 +8,7 @@
 
 1. **`transcend-design` 站台**：仍在使用、跑舊流程，Rules 一生效就會壞(下一節，方案 A 待核准)。
 2. **正式環境已部署的 `storage.rules` 是否符合相依前提**：附件複本防護依賴「最後的 catch-all 全擋、`attachments` 底下只有單層 match」，我這邊無法查證(見「附件的版本與寫入權限」)；不成立就改走「待核准：Storage Rules 加強提案」，那時 Storage Rules 變更也是阻擋項。
-3. **真實 Cloud Storage 驗證(正式部署前的停點)**：必須在**隔離的測試 Firebase 專案**用真實 Cloud Storage 跑完「驗收條件」第 1~3 項與第 7 項，**不能用 Emulator 結果取代**；沒做完就**不得進入正式部署**(見「切換順序」步驟 0)。最關鍵的是複製回應有沒有帶可信 `generation`：沒有的話，凡是需要建立新複本的提交或編輯都會失敗(見下面「複製回應拿不到可信 generation」)。兩個瀏覽器分頁的操作也還沒驗證(見「還沒在真實瀏覽器驗證的場景」)。
+3. **真實 Cloud Storage 驗證(正式部署前的停點)**：必須在**隔離的測試 Firebase 專案**用真實 Cloud Storage 跑完「驗收條件」第 1~3 項與第 7 項，**不能用 Emulator 結果取代**；沒做完就**不得進入正式部署**(見「切換順序」步驟 0)。最關鍵的是複製回應有沒有帶可信 `generation`：沒有的話，凡是需要建立新複本的提交或編輯都會失敗(見下面「複製回應拿不到可信 generation」)。**進度(2026-12-03)：已在隔離測試專案 `team-scheduler-test` 驗證其中一部分(複製回應帶 generation、版本前置條件、原 URL 下載、結案清理的人工確認保護；見「隔離雲端測試專案的驗收前提與目前狀態」)，其餘項目仍未做，這個停點仍然有效。** 兩個瀏覽器分頁的操作也還沒驗證(見「還沒在真實瀏覽器驗證的場景」)。
 
 ## 阻擋項 1：transcend-design 站台(未解決前不能部署 Rules)
 
@@ -76,7 +76,7 @@
   - `retry: 'manual'`(**需人工確認**)：`reason`：`copy-rejected`(412)、`copy-outcome-unknown`、`copy-generation-missing`、`generation-mismatch`、`removed-no-generation`(編輯移除的 `final/` 舊附件紀錄沒有可信 generation)。自動清理(包括之後每一次 sweep)**一律不碰**，避免下一輪又刪到同一個物件；舊格式(沒有 `retry` 欄位)或沒有 generation 的記錄也視同 manual。
 - **編輯移除 `final/` 附件**：被移除的舊附件，路徑與可信 generation **取自交易裡讀到的舊附件紀錄**(不採用客戶端傳入的版本，也不用 list/stat 查到的目前版本補填)，和附件清單的變更**在同一個交易**記進 `pendingFinalCleanup`；交易成功後才用 `ifGenerationMatch` 刪除那個版本。有可信 generation → `auto`(`removed-by-edit`)，暫時性失敗由下一次成功的完成/編輯用**同一個 generation** 重試，版本不符(412)改記 `manual`；沒有可信 generation → `manual`(`removed-no-generation`)，保留物件；該路徑已有 `manual`(或舊格式)記錄時保留原記錄，不降級成 `auto`。交易失敗或結果不明時什麼都不刪(舊附件可能仍被引用，也不會有記錄)；寫入成功但回應遺失時，記錄已在同一個交易寫下，不會遺漏或被重試覆寫(重試同一份編輯會被 `attachments-changed` 擋下)。第一層的舊格式附件與客戶端暫存原檔維持照路徑刪除(既有相容行為)。
 - **整個資料夾的清理(取消、需求被刪除、結案後清理)一律不用前綴刪除**，三個入口共用 `clearRequestObjects`：第一層的暫存原檔、舊需求附件照路徑刪；`final/` 只刪「有可信 generation」的複本、一律帶 generation 前置條件。可信 generation = 後端在**複製回應**裡取得、記在 Firestore 的版本(`attachments[].generation`，或 `auto` 待清理記錄)；list 或 stat 查到的「目前版本」**不能**當歸屬證明。沒有可信版本、記錄是 `manual`、版本對不上(412)、路徑不認得的 `final/` 物件一律保留，**沒有清理記錄也不代表可以刪**。各入口的差別見下面「清理入口與人工清理步驟」。
-- **複製回應拿不到可信 generation → 凡是需要建立新複本的提交或編輯，都會在 Firestore 寫入新附件前失敗**(不只是留下孤兒物件)：`copyToFinal` 取不到 generation 就回 `object-changed`，完成或編輯被拒(新需求維持鎖定、編輯的欄位與附件都不變)，複製出來的物件保留並記為 `manual`。**範圍**：新需求有附件的提交(`completeRequestAttachments`)、編輯時新增或替換附件(`editRequest` 的 `add`)。**不受影響**：沒有附件的提交、只改文字欄位的編輯、只移除附件的編輯(不建立新複本)。所以**若正式 GCS 的複製(rewrite)回應不帶 `resource.generation`，所有「有新附件」的提交與編輯都會失敗**；這是正式部署前要在隔離測試專案用真實 Storage 驗證的停點(見「驗收條件」第 1、7 項與「切換順序」步驟 0)，Emulator 的回應有帶，**不能取代**。
+- **複製回應拿不到可信 generation → 凡是需要建立新複本的提交或編輯，都會在 Firestore 寫入新附件前失敗**(不只是留下孤兒物件)：`copyToFinal` 取不到 generation 就回 `object-changed`，完成或編輯被拒(新需求維持鎖定、編輯的欄位與附件都不變)，複製出來的物件保留並記為 `manual`。**範圍**：新需求有附件的提交(`completeRequestAttachments`)、編輯時新增或替換附件(`editRequest` 的 `add`)。**不受影響**：沒有附件的提交、只改文字欄位的編輯、只移除附件的編輯(不建立新複本)。所以**若真實 Cloud Storage 的複製(rewrite)回應不帶 `resource.generation`，所有「有新附件」的提交與編輯都會失敗**；**已在隔離測試專案 `team-scheduler-test` 的真實 Cloud Storage 驗證回應有帶(2026-12-03)，但正式環境尚未驗證**，仍是正式部署前的停點(見「驗收條件」第 1、7 項與「切換順序」步驟 0)，Emulator 的結果**不能取代**。
 - 重複的完成呼叫：後到的發現已經有人用同一份附件完成了，只清自己獨占的複本並回報「已完成」，絕不動先到的複本。這些都有 Emulator 測試，事件順序由 hooks 明確控制(`functions/test/requestUploads.test.js` 的「競態」)，並且用真實 Storage 規則驗證客戶端不能動 `final/`(`functions/test/requestUploadLifecycle.test.js`)。
 
 **相依前提(上線前必須確認，這是阻擋項)**：這個設計依賴「正式環境實際部署的 `storage.rules` 仍有那條全擋的 catch-all，而且沒有更寬的 `attachments/{requestId}/{allPaths=**}` 允許」。已知正式規則與 Git 基準版有差異(讀取規則被還原過)，差異是否只限於讀取，**我這邊無法查證**(沒有權限讀取已部署的規則)。部署 Rules/Hosting 之前，請在 Firebase 主控台 Storage → 規則(唯讀檢視即可)確認：(1) 最後有 `match /{allPaths=**} { allow read, write: if false; }`；(2) `attachments` 底下只有單層 `match /attachments/{requestId}/{fileName}`。兩項有一項不成立，這個修法的防護就不成立，**停止部署**，改走下面「待核准」的 Storage Rules 提案。
@@ -91,7 +91,7 @@
 |---|---|---|
 | 正式 | `team-scheduler-dc7ce` | `team-scheduler-dc7ce.firebasestorage.app` |
 | 本機 Emulator 測試與 Functions 單元測試(`npm test`、`npm run test:rules`) | `demo-team-scheduler-rules` | `demo-team-scheduler-rules.appspot.com`(名稱與正式不同；與 Firebase CLI 對 demo 專案預設的 bucket 一致) |
-| 隔離的雲端測試專案 | 要先在 `APPROVED_BUCKETS` 新增一列(程式變更、經審查、部署到該測試專案)，bucket 必須是**該專案自己的**，不得是正式 bucket | — |
+| 隔離的雲端測試專案 | 已有 `team-scheduler-test` → `team-scheduler-test.firebasestorage.app` 這一列(2026-12-03 核准，隨備份提交進 `fix/request-flow-validation`，SHA 見交付說明；尚未合併 main、尚未部署)；其他隔離專案要先在 `APPROVED_BUCKETS` 新增一列(程式變更、經審查、部署到該測試專案)，bucket 必須是**該專案自己的**，不得是正式 bucket | — |
 
 **同一個已核對的 bucket** 用於：Admin Storage 轉接器(列表、讀取、複製、刪除)、下載 URL 產生、`previewFile`、通知信與結案清理的網址驗證(HTTPS、可信主機、**目前環境的 bucket**、正確需求路徑、有 `storagePath` 時必須與 URL 完全一致)。
 
@@ -109,7 +109,7 @@
 - 完全沒有指定專案時，才使用核准的 `demo-team-scheduler-rules` 與它的 demo bucket(所以預覽、通知等測試的 URL fixtures 都是 demo bucket)。
 - 純函式測試用 mock；需要實際 Storage 的測試只連本機 Emulator。這個檢查有獨立子程序測試(`test/testBootstrap.test.js`，用暫存的假設定檔與假 Storage 計數器)：無設定選到 demo；合法的 demo 設定檔(檔案或內嵌)通過且載入後仍選到 demo；正式專案、正式 bucket、檔案不存在或無法讀取、不是合法 JSON、不是設定物件、格式錯誤的內嵌 JSON、與其他環境變數衝突，**都在載入 SDK／Functions 前非零退出**(退出碼 1、有對應原因、沒有走到載入標記、不輸出檔案內容)，子程序的 Storage 指向一個只計數的假伺服器，**拒絕案例的 Storage 請求數都是 0**。已知範圍：`bucketConfig.js` 在 Functions 執行時只讀內嵌 JSON 形式的 `FIREBASE_CONFIG`(Cloud Functions runtime 設的就是內嵌 JSON)；測試啟動檢查比它嚴格，會把檔案路徑形式也驗證過再放行，沒有改動正式 Functions 的行為。
 
-**部署與驗收前的核對(不需要任何 Storage 請求)**：(1) `firebase use` / `--project` 與要部署的環境一致；(2) 審查 `APPROVED_BUCKETS` 的變更(新增的隔離專案列只能對應自己的 bucket)；(3) `npm test` 內的 `bucketConfig.test.js` 通過(含「設定錯誤時 Storage 呼叫數 = 0」)；(4) 部署後在目標專案確認 Cloud Logging 沒有上述 ERROR。**不得用正式 bucket 來通過隔離驗收**：隔離測試專案的所有驗收只能使用該專案自己的 bucket 與資料。本輪沒有執行任何雲端驗收或部署。
+**部署與驗收前的核對(不需要任何 Storage 請求)**：(1) `firebase use` / `--project` 與要部署的環境一致；(2) 審查 `APPROVED_BUCKETS` 的變更(新增的隔離專案列只能對應自己的 bucket)；(3) `npm test` 內的 `bucketConfig.test.js` 通過(含「設定錯誤時 Storage 呼叫數 = 0」)；(4) 部署後在目標專案確認 Cloud Logging 沒有上述 ERROR。**不得用正式 bucket 來通過隔離驗收**：隔離測試專案的所有驗收只能使用該專案自己的 bucket 與資料。未部署任何函式；測試專案的真實雲端驗收見下一節。
 
 ### 隔離雲端測試專案的驗收前提與目前狀態(真實 Cloud Storage 驗收的先決條件)
 
@@ -121,7 +121,40 @@
 5. 所有操作明確指定測試專案與 bucket(`--project`、bucket 名稱)，不依賴 CLI 預設目標(`.firebaserc` 的預設是正式專案)。
 6. 不必修改或部署 Storage Rules 就能測。
 
-**本輪(2026-12-03)核對結果：沒有通過，已停止，沒有執行任何雲端驗收，也沒有部署任何函式。** 唯讀核對只看本機檔案：`.firebaserc` 只有正式專案；`firebase.json` 的站台與 Functions 都是正式專案；`APPROVED_BUCKETS` 只有正式專案與本機 Emulator 的 demo 專案；`TESTING.md`、`FIREBASE_MIGRATION.md` 與腳本裡沒有任何隔離雲端專案或 bucket 的紀錄；環境裡沒有隔離專案專用的憑證(`GOOGLE_APPLICATION_CREDENTIALS`、`FIREBASE_TOKEN` 都沒設)。**缺少**：獨立測試專案 ID、由它擁有的 bucket、只對它有權限的執行身分，以及核准表裡對應的那一列。本機登入的 Firebase CLI 帳號是平常用來部署正式專案的帳號(依 .firebaserc 的預設專案推斷，本輪沒有向雲端查詢)，**不能**拿來當作隔離驗收的身分，所以本輪也沒有用它列出或操作任何雲端專案。
+**2026-12-03 稍早的核對沒有通過(當時沒有任何隔離專案、bucket 或受限身分)，已停止，沒有執行任何雲端驗收。** 之後管理員開通了下面的資源，核對通過才開始真實雲端驗收；**仍然沒有部署任何函式或網站，沒有改 Storage Rules 或 IAM，沒有寄信，沒有接觸正式專案、正式 bucket 或正式站台。**
+
+**已核准的測試專案與 bucket 對應(程式變更)：** `functions/bucketConfig.js` 的 `APPROVED_BUCKETS` 新增一列 `'team-scheduler-test': 'team-scheduler-test.firebasestorage.app'`(只多 2 行：一行註解、一行對應；正式專案與 Emulator 的對應、驗證邏輯都沒動)。這是程式變更，**隨備份提交進 `fix/request-flow-validation` 分支(SHA 見交付說明)，尚未合併 main、尚未部署**。因為沒有把函式部署到測試專案，這一列目前只被「本機執行的驗收程式」與測試啟動檢查(`testEnvGuard`，此後把這個專案視為已核准)使用。
+
+**身分與連線方式：** 測試服務帳戶 `team-scheduler-qa`，由管理員授權的 Google 帳號以模擬身分取得 600 秒短效憑證(沒有建立金鑰、沒有改本機預設憑證；憑證只存在執行程序的記憶體，不印出、不寫檔)。驗收是在本機直接呼叫專案核心程式與 Storage 轉接器，連到真實的測試專案 Firestore 與測試 bucket，**不部署函式**。每次執行前核對：核准表對應 = 測試專案與測試 bucket 且都不是正式、Firestore 專案 ID 是測試專案且沒有 host 覆寫、Storage 端點是真實 Cloud Storage、環境裡沒有任何 Emulator 變數或其他憑證、轉接器實際開啟的 bucket 名稱與核准的相同。資料都是合成的，唯一驗收 ID 命名，清理只刪本輪確定建立的精確路徑(帶本輪記錄的 generation)與文件。
+
+**隔離測試專案 `team-scheduler-test` 的真實 Cloud Storage 結果 A：附件複製、下載與版本保護(18 項全過)**
+
+| 項目 | 結果 | 範圍 |
+|---|---|---|
+| 複製與 Firestore 紀錄 | 通過：複製回應的 `generation`、複本實際版本、Firestore 保存的版本三者相同；複製時指定的來源版本等於上傳時的版本；md5 與大小一致 | 完整流程：`completeRequestAttachmentsCore`(真實 Firestore + Cloud Storage) |
+| 原 URL 下載 | 通過：用 Firestore 保存的原 URL、不帶任何授權標頭，HTTP 200 且內容與假檔逐位元組一致 | 同上 |
+| 目的路徑已有物件 | 通過：複製回 **412**，原內容與版本不變 | **API 驗證**(轉接器 `copy`) |
+| 錯誤 generation 刪除 | 通過：回 **412**，物件仍在；正確 generation 才能刪除 | **API 驗證**(轉接器 `remove`) |
+| 來源版本已不存在 | 通過：回 **404**，沒有改用最新版建立複本；指定現存版本則複製成功，回應版本等於複本實際版本 | **API 驗證**(轉接器 `copy`) |
+
+**隔離測試專案 `team-scheduler-test` 的真實 Cloud Storage 結果 B：結案清理時，待人工確認的附件優先於 `auto` 清理(24 項全過)**
+
+情境：一筆合成的結案需求(`status: completed`)有兩個附件。**受保護附件**：物件確實存在、Firestore 保留可下載的原 URL，但紀錄上的 `storagePath` 與 URL 解出的路徑不一致(嚴格驗證判定無法解析，`diagnose` 原因 `url-storagepath-mismatch`)，同時 `pendingFinalCleanup` 有一筆指向該物件、generation 與物件實際版本相符的 `retry: 'auto'`。**正常附件**：同筆需求裡沒有衝突的 `final/` 附件，帶可信的原 generation。直接呼叫專案的結案清理核心(`purgeCompletedRequestFiles` + `settlePurgedAttachments`)，只處理這一筆需求，**沒有對整個測試資料庫跑排程**。在真實 Storage 轉接器外層記錄「刪除嘗試」，在 bucket 物件層另外記錄「實際送出的刪除請求」；若程式嘗試刪受保護路徑，先記錄這次嘗試，阻止送出並判定失敗(本輪沒有任何攔截)。
+
+| 輪次 | 受保護附件：刪除嘗試 / 實際請求 | 正常附件：刪除嘗試 / 實際請求 | 受保護附件原 URL(不帶授權標頭) |
+|---|---|---|---|
+| 首次 | 0 / 0 | 1 / 1(帶原 generation) | HTTP 200，內容不變 |
+| 重跑(重新讀文件) | 0 / 0 | 0 / 0 | HTTP 200，內容不變 |
+| 重跑(沿用首次的舊快照，模擬事件重送) | 0 / 0 | 0 / 0 | HTTP 200，內容不變 |
+
+每一輪都確認：受保護物件與版本不變；原附件紀錄與 `auto` 紀錄原樣保留；`attachmentPurgeReview` 始終只有 1 筆；沒有 `attachmentsPurgedAt`。首次只移除正常附件的 Firestore 紀錄(清單剩 1 筆)，全部刪除請求只有正常附件那 1 次。**清理**(不計入上面的請求數)：用本輪記錄的 generation 刪除受保護物件 1 次、刪除本輪文件；清理後前綴下剩餘物件 0、剩餘文件 0。
+
+**這兩輪實際驗證了什麼、沒有驗證什麼**
+
+- **已在隔離測試專案 `team-scheduler-test` 的真實 Cloud Storage 驗證**：複製回應帶可信 `generation`(Emulator 之外第一次確認)；複製目的不覆蓋、刪除版本前置條件、來源版本不存在的行為；Firestore 保存的原 URL 實際下載；`completeRequestAttachmentsCore` 完整流程；結案清理核心與 Firestore 回寫(**僅「URL 與 `storagePath` 不一致」這一種衝突形態**，對單一需求直接呼叫)。
+- **這輪沒有跑真實雲端，不要標為已驗證**：取消(`cancelRequestUploadCore`)、編輯移除(`editRequestCore`)、需求刪除觸發器(`handleCleanupOnDelete`)、結案清理的其他衝突形態(指向其他 bucket 的 URL、未驗證的 `final/` 紀錄、檔名過長無法解析、部分成功與 503)——這些仍只有 Emulator 與模擬轉接包裝的結果。
+- **仍未驗證**：實際排程觸發(`cleanupOldAttachments` 的 `onSchedule`，以及 `runCleanupOldAttachments` 對全庫的查詢與逐筆處理)、瀏覽器上傳(客戶端 SDK 寫第一層暫存位置)、Storage Rules(測試專案沒有部署 Rules，這輪沒有驗證 Rules 對客戶端寫入的限制)、callable 認證(`onCall` 的 `request.auth`)、函式部署後的雲端執行環境(專案環境變數、`FIREBASE_CONFIG`)、兩個瀏覽器分頁、舊版畫面的瀏覽器層操作。
+- **「正式部署前的停點」仍有效**：以上只是其中一部分，其餘項目沒做完前不得進入正式部署。**以上全部在隔離測試專案完成，不是正式環境的驗收**：正式專案、正式 bucket、已部署的 `storage.rules`、正式站台都沒有驗證。
 
 ### 函式清單、部署範圍與回滾相容性
 
@@ -202,7 +235,7 @@
 6. **預覽**：新版畫面對 `final/` 附件的預覽與下載正常；舊附件(舊路徑)照常。
 7. **清理與編輯移除不繞道、不降級**：(a) **複製回應帶 generation**：在真實 Cloud Storage 完成一次附件提交成功(代表回應有 `resource.generation`；沒有的話提交會失敗，見上)，且 `attachments[].generation` 等於物件實際的 generation；(b) 取消一筆資料夾裡有未認領 `final/` 物件的測試需求 → 回 `cleanup-manual`、畫面顯示「清理未完成」、物件與需求都還在；(c) 刪除一筆已完成的測試需求 → 第一層與有 generation 的複本被清掉，Cloud Logging 沒有未預期的 WARNING；手動放一個沒有記錄的 `final/` 物件在該資料夾，刪除需求後它**仍在**；(d) `cleanupOnDelete` 與 `cleanupOldAttachments` 部署的是新版(基準版的前綴刪除會把 (b)(c)(f) 的保護物件刪掉)；(e) **編輯移除**：在測試需求編輯移除一個 `final/` 附件 → Storage 實際只刪那個版本(看 Cloud Audit Log 或物件版本，刪除請求帶 `ifGenerationMatch`)，其餘附件的連結仍可下載；把另一筆測試需求的複本換成別的版本後再編輯移除 → 物件保留、文件記 `manual`(`generation-mismatch`)；(f) **結案清理**：讓一筆有兩個附件 A、B 的測試需求 `completedAt` 超過 30 天(測試專案)，讓 B 刪除失敗(例如在測試專案對 B 物件設定 temporary/event-based hold，刪除會被拒；這不是 503，但同屬「刪除失敗」)：執行排程後 **A 的物件與 Firestore 附件紀錄已移除**，**B 的物件與紀錄還在**、原 URL 仍回 200、沒有 `attachmentsPurgedAt`；恢復後重跑，只處理 B，清空並標記；再重跑不送刪除。B 缺 generation 或有 `manual` 記錄時同樣只保留 B。再補兩筆嚴格驗證的測試需求：(i) **URL 與 `storagePath` 指向兩個都存在的不同物件**；(ii) **舊附件只有 URL、URL 指向其他 bucket，而本專案 bucket 有同路徑物件**(測試專案；不要連線到那個其他 bucket)。兩者排程首次與重跑都**不得對受保護的物件送出刪除請求**(Cloud Audit Log)，原紀錄與 URL 不變、`attachmentPurgeReview` 一筆(`detail` 分別是 `url-storagepath-mismatch`、`bucket-mismatch`)、沒有 `attachmentsPurgedAt`，同筆合法附件仍被清掉。再補一筆「舊附件檔名超過 200 字、物件確實存在、有有效下載 token」的測試需求：排程前原 URL 回 200；排程後(**以及故障解除後重跑至少兩次**)該物件**仍在**、**沒有對它送出任何刪除請求**(看 Cloud Audit Log)、原 URL **仍回 200 且內容不變**、**原紀錄不變**、文件有 `attachmentPurgeReview`(`unresolved-attachment-path`)且始終只有一筆、**沒有 `attachmentsPurgedAt`**；同筆的正常附件(`final/`)首次就被帶原 generation 清掉並只移除自己的紀錄。(g) **人工確認優先於 `auto`**：讓一個 `final/` 路徑同時有「待人工確認的附件紀錄」(例如 URL 指向其他 bucket、或 URL 與 `storagePath` 不一致)與「帶正確 generation 的 `auto` 待清理記錄」，排程首次與重跑都對該路徑 **0 次刪除請求**(Cloud Audit Log)，物件、原附件紀錄、`auto` 記錄都不變，`attachmentPurgeReview` 一筆，沒有 `attachmentsPurgedAt`；同筆無衝突的正常附件仍被清掉。(h) **設定核對**：目標測試專案的 Cloud Logging 沒有「Storage 設定核對失敗」，附件 URL 的 bucket 就是該專案自己的 bucket；執行隔離驗收的機器上，`FIREBASE_CONFIG`(不論是內嵌 JSON 或檔案路徑)必須指向該隔離專案與它自己的 bucket——指向正式專案、正式 bucket、讀不到、格式錯誤或與其他環境變數衝突時**停止，不用 demo 值或其他設定掩蓋**。(i) **需求刪除觸發器保留待確認物件**：在測試專案刪除一筆「同一個 `final/` 路徑同時有待人工確認附件與 generation 相符的 `auto` 記錄」的需求(文件刪除前快照有這兩者)，觸發器首次與重送(同一事件再跑一次)對該路徑都是 **0 次刪除請求**(Cloud Audit Log)，物件內容與版本不變，Cloud Logging 有 WARNING(只含需求 ID、路徑、原因，沒有 token 或下載 URL)，需求文件沒有被重建；同筆無衝突的正常附件被清掉。
 
-這些在 Emulator 已有自動化測試(見下方各項的測試位置與限制)；**真實 Cloud Storage 沒有驗證過**，所以第 1~3 項與第 7 項**必須**在隔離的測試專案用真實 Cloud Storage 實際跑一次，這是**正式部署前的停點**，Emulator 結果不能取代。
+這些在 Emulator 已有自動化測試(見下方各項的測試位置與限制)；**真實 Cloud Storage 只在測試專案驗證過一部分(見「隔離雲端測試專案的驗收前提與目前狀態」)，其餘沒有驗證過**，所以第 1~3 項與第 7 項**必須**在隔離的測試專案用真實 Cloud Storage 實際跑一次，這是**正式部署前的停點**，Emulator 結果不能取代。
 
 ### 舊分頁的寫入阻擋：先在隔離環境驗證，再上正式
 
@@ -558,9 +591,9 @@ Functions(含 `editRequest` 的後端清理改動) → Hosting(兩站) → Fires
 14. `transcend-design` 的實際使用人數、Firebase Auth 授權網域是否含它：沒有權限查，未驗證(見「上線阻擋項」)。
 15. 首頁 `/` 的 1 小時快取(`max-age=3600`)在部署後實際造成多少人拿到舊版：需要在真實部署後用一個沒開過的瀏覽器分頁觀察。
 16. **真實 Cloud Storage**：複本複製(指定來源 generation)、雜湊比對、下載憑證、清理，只對 Storage Emulator 測過；Emulator 與正式環境可能有差異，部署前請在測試用的 Firebase 專案實際跑一次完整流程。已知的 Emulator 差異：
-    - Emulator **不會執行**「複製目的物件必須不存在」與「刪除指定 generation」這兩個前置條件(實測：複製到已存在的路徑照樣覆蓋、刪錯版本照樣刪掉)。所以：路徑獨占由測試直接驗證；前置條件用「假的 bucket」驗證請求內容(轉接器確實送出)、用「會執行前置條件的轉接包裝」驗證程式在版本對不上時保留並記錄待清理；**正式 GCS 是否如預期執行沒有驗證**。
+    - Emulator **不會執行**「複製目的物件必須不存在」與「刪除指定 generation」這兩個前置條件(實測：複製到已存在的路徑照樣覆蓋、刪錯版本照樣刪掉)。所以：路徑獨占由測試直接驗證；前置條件用「假的 bucket」驗證請求內容(轉接器確實送出)、用「會執行前置條件的轉接包裝」驗證程式在版本對不上時保留並記錄待清理；**已在隔離測試專案 `team-scheduler-test` 的真實 Cloud Storage 驗證(不是正式環境)**：目的路徑已有物件時複製回 412、不覆蓋；刪除帶錯誤 generation 回 412 且物件保留，正確 generation 可刪；指定已不存在的來源 generation 回 404，沒有改用最新版(見「隔離雲端測試專案的驗收前提與目前狀態」；那是對轉接器的 API 驗證，不是完整的附件流程)。
     - 同樣，Emulator 不會回 412，也不會檢查複製時指定的來源 generation(實測：來源版本不符照樣複製成功)。失敗清理的分支(複製回 412、結果不明、回應沒有 generation、版本對不上、文件已引用)因此用「會模擬這些結果的轉接包裝」驗證：它在複製時把物件放到目的路徑再回 412、丟網路錯誤、或不回 generation，並記錄每一次 remove/stat 呼叫，斷言**沒有送出刪除請求、沒有 stat 目的路徑、記錄的 `retry`/`reason` 正確**。**這驗證的是清理程式的分支，不是 GCS 的行為。**
-    - 取消與「從前端 `submitNewRequest` 開始的自動取消」、`cleanupOnDelete`(測試直接呼叫觸發器的 handler `handleCleanupOnDelete`，另有一項用 `cleanupOnDelete.run` 走真正的觸發器包裝，確認它呼叫同一個核心)、`cleanupOldAttachments`(`runCleanupOldAttachments`)都對 Firestore/Storage Emulator 跑實際流程；第 2 個複本的複製故障(412、結果不明、沒有 generation)用「可控制結果的 Storage 轉接」注入，generation 前置條件用 `strictStorage` 模擬。**這些故障注入與前置條件的執行都是模擬，不是正式 Cloud Storage。**
+    - 取消與「從前端 `submitNewRequest` 開始的自動取消」、`cleanupOnDelete`(測試直接呼叫觸發器的 handler `handleCleanupOnDelete`，另有一項用 `cleanupOnDelete.run` 走真正的觸發器包裝，確認它呼叫同一個核心)、`cleanupOldAttachments`(`runCleanupOldAttachments`)都對 Firestore/Storage Emulator 跑實際流程；第 2 個複本的複製故障(412、結果不明、沒有 generation)用「可控制結果的 Storage 轉接」注入，generation 前置條件用 `strictStorage` 模擬。**這些故障注入與前置條件的執行都是模擬，不是真實 Cloud Storage。**
     - 測試啟動檢查(`FIREBASE_CONFIG` 兩種格式)：17 個拒絕案例用獨立子程序實際跑 `node --import ./test/setup-env.mjs`，退出碼都是 1、原因對應、未載入 SDK／Functions、Storage 請求數都是 0；對照組(合法 demo 設定檔、內嵌 JSON、`{}`)通過。設定檔內容是假的，沒有真實憑證，也沒有連任何雲端服務。
     - 需求刪除觸發器(實際 `cleanupOnDelete` 入口與其 handler)：刪除前快照裡同一個 `final/` 路徑有待人工確認附件與 generation 相符的 `auto` 記錄，兩種衝突形態用同一事件各執行兩次，對受保護路徑的刪除請求數是 **0、0**，物件內容與版本不變，沒有重建需求文件，無衝突的正常附件首次帶原 generation 清掉；另用 `cleanupOnDelete.run` 走真正的觸發器包裝；日誌斷言只含需求 ID、路徑與原因。請求計數用測試轉接包裝，**generation 前置條件仍是模擬**。
     - 環境隔離：`bucketConfig.test.js`(純函式，假 bucket 計數，**不連任何 Storage**)驗證：核准對應、設定缺失/不在核准表/來源矛盾/隔離專案誤配正式 bucket/Emulator 配正式專案/轉接器開啟的 bucket 與核准不符，六種轉接器操作(列表、stat、複製、下載 URL、兩種刪除)全部在碰到 Storage 之前丟 `StorageConfigError`，**Storage 呼叫數 = 0**；整合測試用名稱與正式不同的本機測試 bucket，驗證同一設定用於轉接器、URL 產生、驗證與實際下載(對 Emulator 發 HTTP)，正式 bucket 的 URL 被拒。真實雲端專案的專案 ID/bucket 對應沒有驗證。
@@ -568,8 +601,9 @@ Functions(含 `editRequest` 的後端清理改動) → Hosting(兩站) → Fires
     - 嚴格驗證案例(實際 `runCleanupOldAttachments`)：URL 與 `storagePath` 指向不同的兩個物件、舊附件只有 URL 且指向其他 bucket(本地 bucket 放同路徑物件；測試只對本地 Emulator 發請求)、未通過驗證的 `final/` 紀錄(其 generation 不能當刪除依據)，三者首次與重跑三輪都**沒有對受保護物件送出任何刪除請求**，原紀錄與 URL 不變、人工確認一筆、沒有 `attachmentsPurgedAt`，同筆合法 `final/` 附件首次帶原 generation 清掉；另有「沒有 `storagePath` 但 URL 通過驗證的合法舊附件仍可清理」的對照。
     - 無法解析路徑的案例：舊附件檔名超過 200 字，物件確實存在於 Storage Emulator、列得出來、有有效下載 token。首次對該物件的刪除注入 503(轉接包裝，模擬)，但**斷言修正後根本不會提出該刪除請求**(故障從未被觸發、任何一輪的刪除請求都不含它)；解除故障後重跑三次，舊檔仍在、Firestore 原 URL 對 Emulator 實際 HTTP 下載回 200 且內容不變、原紀錄不變、`attachmentPurgeReview` 始終一筆、沒有 `attachmentsPurgedAt`；同筆正常 `final/` 附件首次被帶原 generation 刪除並只移除自己的紀錄。
     - 結案清理的部分成功案例(A 刪除成功、B 回 503)：B 的 503 是用轉接包裝注入，A 的刪除是對 Emulator 真的執行；斷言 A 的物件與紀錄移除、B 的紀錄與 Firestore 原 URL(實際 HTTP 下載回 200、內容正確)保留、未設定 `attachmentsPurgedAt`、解除故障後重跑只處理 B、再重跑不送刪除、每個 `final/` 刪除都帶原記錄的 generation。**generation 前置條件的執行仍是模擬(`strictStorage`)。**
-    - 凡是斷言「既有複本沒被動到」的地方，都用 Firestore 存的 `attachments[].url` 對 Storage Emulator 實際發 HTTP 下載(有效 token 回 200、內容是預期版本、token 與 generation 不變)。這是 Emulator 的行為，**不是正式 Cloud Storage**。
-    - 複製回應裡的 `generation`(`resp.resource.generation`)在 Emulator 有回；正式 GCS 的複製(rewrite)回應是否同樣帶 `resource.generation` 沒有驗證。**若正式環境的回應沒帶，程式會視為「沒有 generation」：凡是需要建立新複本的提交或編輯，都會在 Firestore 寫入新附件前失敗**(完成或編輯被拒，不是只多出孤兒物件)；複製出來的物件保留並記為 `manual`，不會被自動刪除。無附件提交、只改文字、只移除附件不受影響。這是正式部署前在隔離測試專案用真實 Cloud Storage 驗證的停點，Emulator 結果不能取代。
-    - Emulator 對自訂中繼資料(下載 token)是「附加」(複製來的來源 token 仍有效)，正式 GCS 是「取代」；所以測試驗證的是「URL 的 token 是物件上有效的 token，而且是最近設定的那一個」，而不是「物件上只有一個 token」。
-    - 下載測試是對 Storage Emulator 發 HTTP 請求(網址取自 Firestore 存下的 `attachments[].url`，只把 `https://firebasestorage.googleapis.com` 換成 Emulator 位址)，Emulator 會檢查 token(有效 200、錯誤或沒有 403)；這是 Emulator 層級的驗證，**不是正式 Cloud Storage**。
+    - 凡是斷言「既有複本沒被動到」的地方，都用 Firestore 存的 `attachments[].url` 對 Storage Emulator 實際發 HTTP 下載(有效 token 回 200、內容是預期版本、token 與 generation 不變)。這是 Emulator 的行為，**不是真實 Cloud Storage**。
+    - 複製回應裡的 `generation`(`resp.resource.generation`)在 Emulator 有回；真實 Cloud Storage 的複製(rewrite)回應**已在隔離測試專案 `team-scheduler-test` 驗證同樣帶 `resource.generation`**，與物件實際版本、Firestore 保存的版本一致(正式環境尚未驗證)。**若正式環境的回應沒帶，程式會視為「沒有 generation」：凡是需要建立新複本的提交或編輯，都會在 Firestore 寫入新附件前失敗**(完成或編輯被拒，不是只多出孤兒物件)；複製出來的物件保留並記為 `manual`，不會被自動刪除。無附件提交、只改文字、只移除附件不受影響。這是正式部署前在隔離測試專案用真實 Cloud Storage 驗證的停點，Emulator 結果不能取代。
+    - Emulator 對自訂中繼資料(下載 token)是「附加」(複製來的來源 token 仍有效)，真實 Cloud Storage 依其文件行為是「取代」(隔離測試專案的實測只確認 URL 的 token 有效、下載回 200，沒有另外驗證取代語意)；所以測試驗證的是「URL 的 token 是物件上有效的 token，而且是最近設定的那一個」，而不是「物件上只有一個 token」。
+    - 下載測試是對 Storage Emulator 發 HTTP 請求(網址取自 Firestore 存下的 `attachments[].url`，只把 `https://firebasestorage.googleapis.com` 換成 Emulator 位址)，Emulator 會檢查 token(有效 200、錯誤或沒有 403)；這是 Emulator 層級的驗證，**不是真實 Cloud Storage**。
+    - 真實雲端(隔離測試專案 `team-scheduler-test`，2026-12-03)：結案清理核心對「URL 與 `storagePath` 不一致」這一種衝突形態實測，首次與兩種重跑對受保護路徑的刪除嘗試與實際請求都是 0，原 URL 不帶授權標頭下載 HTTP 200，正常附件首次帶原 generation 清掉(1 次嘗試、1 次請求)。**只有這一種形態在真實雲端跑過**；上面其他形態、取消、編輯移除、需求刪除觸發器仍只有 Emulator 與模擬轉接包裝的結果，實際排程觸發也沒驗證。
 17. **正式環境已部署的 `storage.rules` 是否符合相依前提**(最後的 catch-all 全擋、`attachments` 底下只有單層 match)：沒有權限查，未驗證。**這是上線阻擋項**，見「附件的版本與寫入權限」。
