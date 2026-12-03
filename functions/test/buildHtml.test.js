@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildHtml, escapeHtml, safeAttachmentUrl, safeAttachmentUrlForRequest, buildCcList, linkifyHtml } from '../index.js'
 
-const LEGIT_URL = 'https://firebasestorage.googleapis.com/v0/b/team-scheduler-dc7ce.firebasestorage.app/o/attachments%2Freq123%2Ffile-abc.pdf?alt=media&token=xyz'
+const LEGIT_URL = 'https://firebasestorage.googleapis.com/v0/b/demo-team-scheduler-rules.appspot.com/o/attachments%2Freq123%2Ffile-abc.pdf?alt=media&token=xyz'
 const REQUEST_ID = 'req123'
 
 test('escapeHtml 涵蓋 & < > " \' 五種特殊字元，且順序正確(先跳脫 & 才不會把後面產生的實體重複跳脫)', () => {
@@ -72,7 +72,7 @@ test('buildHtml：需求簡述有 HTML 特殊字元時，網址外的部分仍�
 
 test('buildHtml：所有文字元素都明寫微軟正黑體字型，不是只放在最外層靠繼承', () => {
   const html = buildHtml({
-    projectName: 'x', attachments: [{ name: 'a.pdf', url: 'https://firebasestorage.googleapis.com/v0/b/team-scheduler-dc7ce.firebasestorage.app/o/attachments%2Fr1%2Fa.pdf?alt=media&token=t' }],
+    projectName: 'x', attachments: [{ name: 'a.pdf', url: 'https://firebasestorage.googleapis.com/v0/b/demo-team-scheduler-rules.appspot.com/o/attachments%2Fr1%2Fa.pdf?alt=media&token=t' }],
   }, 'r1')
   const styledTags = html.match(/<(h2|p|table|td|a|span)\b[^>]*style="[^"]*"/g) || []
   assert.ok(styledTags.length > 0, '應該至少有一些帶 style 的文字元素可供檢查')
@@ -267,11 +267,11 @@ test('buildHtml：附件網址夾帶雙引號注入時，產生的 <a href="..."
 })
 
 test('safeAttachmentUrl：指向別的 bucket 的網址被拒', () => {
-  assert.equal(safeAttachmentUrl(LEGIT_URL.replace('team-scheduler-dc7ce.firebasestorage.app', 'evil-bucket.firebasestorage.app')), null)
+  assert.equal(safeAttachmentUrl(LEGIT_URL.replace('demo-team-scheduler-rules.appspot.com', 'evil-bucket.firebasestorage.app')), null)
 })
 
 test('safeAttachmentUrl：合法 bucket 但路徑不在 attachments/ 底下(惡意路徑)被拒', () => {
-  const evil = 'https://firebasestorage.googleapis.com/v0/b/team-scheduler-dc7ce.firebasestorage.app/o/secrets%2Fadmin-key.json?alt=media'
+  const evil = 'https://firebasestorage.googleapis.com/v0/b/demo-team-scheduler-rules.appspot.com/o/secrets%2Fadmin-key.json?alt=media'
   assert.equal(safeAttachmentUrl(evil), null)
 })
 

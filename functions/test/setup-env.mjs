@@ -1,4 +1,13 @@
-// `npm test`(純函式測試，不碰 Storage)用：網址驗證需要「目前環境的可信 bucket」，由專案 ID 查 bucketConfig.js 的核准表得到。
-// 這些測試的網址常數是正式專案的格式，所以這裡把專案 ID 設成正式專案；**只在沒有設定時才設**，而且這些測試完全不連 Storage。
-// 整合測試(npm run test:rules)的專案 ID 由 Firebase Emulator 設成 demo-team-scheduler-rules，不使用這個檔案。
-process.env.GCLOUD_PROJECT ??= 'team-scheduler-dc7ce'
+// Functions 測試的啟動設定(node --import ./test/setup-env.mjs)：在載入 Functions 與 Firebase Admin 之前執行。
+// 先檢查繼承的環境(testEnvGuard.mjs)：指向正式專案/正式 bucket、或設定互相矛盾 → **立即以非零狀態結束**，
+// 不用 demo 值覆蓋錯誤設定、不開啟 bucket、不發出任何 Storage 請求。完全沒有指定專案時，才使用核准的 demo 專案與它的 demo bucket。
+// 整合測試(npm run test:rules)的專案 ID 由 Firebase Emulator 設成 demo-team-scheduler-rules，同樣先過這個檢查。
+// 這個限制只用於測試啟動；Functions 正式環境的執行不經過這裡。
+import { checkTestEnv } from './testEnvGuard.mjs'
+
+const result = checkTestEnv(process.env)
+if (!result.ok) {
+  console.error(`[test-env:${result.reason}] ${result.message}`)
+  process.exit(1)
+}
+if (result.defaulted) process.env.GCLOUD_PROJECT = result.project

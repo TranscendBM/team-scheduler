@@ -49,6 +49,8 @@ const rulesStatus = run(
 const integrationStatus = run(
   'renameUserLogin + resolveActivePlannerCcEmails + shareLink + reviewRequest + assignmentNotice + requestUploads + requestUploadLifecycle 整合測試',
   [
+    '--import',
+    './functions/test/setup-env.mjs', // 先檢查繼承的環境(正式專案/正式 bucket/矛盾設定 → 立即失敗)，再載入 Functions
     '--test',
     '--test-concurrency=1',
     'functions/test/renameUserLogin.test.js',

@@ -963,7 +963,8 @@ export async function handleCleanupOnDelete(event, { storage = uploadStorage } =
     const data = typeof event.data?.data === 'function' ? event.data.data() : null
     const res = await purgeDeletedRequestFiles(storage, id, data)
     if (res.failed.length > 0) logger.error('刪除附件失敗(暫時性，物件仍在)', { id, paths: res.failed })
-    if (res.kept.length > 0) logger.warn('附件資料夾裡有受保護、沒有刪除的物件，需人工確認(沒有可信的 generation 或版本已被換掉)', { id, kept: res.kept })
+    // 結構化日誌：只有需求 ID、保留的物件路徑與原因(不記錄下載 token 或完整下載 URL，也不記錄附件紀錄)；文件已刪除，不重建它來存記錄
+    if (res.kept.length > 0) logger.warn('附件資料夾裡有受保護、沒有刪除的物件，需人工確認(沒有可信的 generation、版本已被換掉，或牽涉待人工確認的附件)', { id, unresolvedAttachments: res.unresolvedAttachments, kept: res.kept.map((k) => ({ path: k.path, reason: k.reason })) })
     logger.info('已清理附件資料夾(只刪有明確依據的物件)', { id, deleted: res.deleted.length, kept: res.kept.length, failed: res.failed.length })
     return res
   } catch (e) {

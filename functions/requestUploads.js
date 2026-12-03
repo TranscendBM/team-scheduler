@@ -628,8 +628,17 @@ async function reconcilePending(firestoreDb, requestId, res, snapshotData) {
 
 // 需求文件被刪除之後(cleanupOnDelete)：data = 刪除前的文件快照。只刪有明確依據的物件版本；文件已經不在，所以不寫任何記錄，
 // 保留下來的由呼叫端寫 log(人工處理方式見 docs/request-flow-rollout.md)。可重跑：物件已不在視為完成，版本被換掉就保留。
+// **先建立保護清單，再決定哪些物件可刪**(沿用結案排程與 sweep 的保護邏輯，用同一份嚴格驗證 resolveAttachmentPath)：
+// 快照裡通不過驗證(待人工確認)的附件牽涉到的候選路徑(storagePath 與網址路徑)一律保護——即使同一路徑有 retry:'auto' 的待清理記錄、
+// 或附件紀錄上有相符的 generation，首次、事件重送、重跑都不送刪除請求；候選路徑只用來阻止刪除，不能授權刪除。
+// 有待確認附件時，第一層物件只刪「被可解析附件紀錄對應到」的。已刪除的需求文件不會被重建來存記錄，呼叫端用結構化日誌留下路徑與原因。
 export async function purgeDeletedRequestFiles(storage, requestId, data) {
-  return clearRequestObjects(storage, requestId, data ?? {}, { includeReferenced: true })
+  const snapshot = data ?? {}
+  const resolve = (a) => resolveAttachmentPath(a, requestId)
+  const unresolved = (Array.isArray(snapshot.attachments) ? snapshot.attachments : []).filter((a) => !resolve(a))
+  const protectedPaths = new Set(unresolved.flatMap(candidatePathsOf))
+  const res = await clearRequestObjects(storage, requestId, snapshot, { includeReferenced: true, firstLevel: unresolved.length > 0 ? 'referenced-only' : 'all', resolve, protectedPaths })
+  return { ...res, unresolvedAttachments: unresolved.length }
 }
 
 // 結案後的附件清理(cleanupOldAttachments)：同樣只刪有明確依據的物件版本，並**逐一**回報每個附件的處理結果。

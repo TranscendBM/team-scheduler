@@ -8,7 +8,7 @@ import {
   extractDownloadToken, isValidPreviewToken,
 } from '../index.js'
 
-const BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
+const BUCKET = 'demo-team-scheduler-rules.appspot.com'
 const urlFor = (path, token = 'abc') => `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(path)}?alt=media&token=${token}`
 
 test('合法 URL + 相同 storagePath 通過', () => {
@@ -132,7 +132,7 @@ test('整合情境：previewFile 實際用的判斷順序 —— extractDownload
 })
 
 test('resolveAttachmentPath：後端複本(final/，含 opId 命名)的附件可以預覽；綁定這筆需求，其他需求、多一層、storagePath 與網址不一致都拒絕', () => {
-  const BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
+  const BUCKET = 'demo-team-scheduler-rules.appspot.com'
   const url = (p) => `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(p)}?alt=media&token=t`
   const good = 'attachments/docA/final/0a1b2c3d4e5f-0-file.pdf'
   assert.equal(resolveAttachmentPath({ url: url(good), storagePath: good }, 'docA'), good)

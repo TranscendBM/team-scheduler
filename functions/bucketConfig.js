@@ -10,8 +10,9 @@ export const PRODUCTION_PROJECT_ID = 'team-scheduler-dc7ce'
 export const PRODUCTION_BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
 export const APPROVED_BUCKETS = Object.freeze({
   [PRODUCTION_PROJECT_ID]: PRODUCTION_BUCKET,
-  // 本機 Emulator 測試專案(npm run test:rules)：bucket 名稱刻意和正式環境不同
-  'demo-team-scheduler-rules': 'demo-team-scheduler-rules.firebasestorage.app',
+  // 本機 Emulator 測試專案(npm run test:rules 與 Functions 單元測試)：bucket 名稱刻意和正式環境不同；
+  // 與 Firebase CLI 對 demo 專案預設的 bucket(FIREBASE_CONFIG.storageBucket)一致
+  'demo-team-scheduler-rules': 'demo-team-scheduler-rules.appspot.com',
 })
 
 export class StorageConfigError extends Error {

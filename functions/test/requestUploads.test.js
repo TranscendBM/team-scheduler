@@ -1259,7 +1259,7 @@ test('cleanupOnDelete：正常刪除已完成的需求 → 第一層檔案照路
   assert.deepEqual(res2.kept, [])
 })
 
-test('cleanupOnDelete：沒有可信版本的 final/ 物件(附件沒記 generation、沒有任何記錄、manual 記錄)一律保留，只清第一層；沒有對 final/ 送出任何刪除', async () => {
+test('cleanupOnDelete：沒有可信版本的 final/ 物件(附件紀錄通不過驗證、沒有任何記錄、manual 記錄)一律保留；有待確認附件時第一層也只刪被可解析附件對應到的；沒有對 final/ 送出任何刪除', async () => {
   await putObject('attachments/r/old-legacy.pdf', 'legacy')
   await putFinal(P('r', 1), 'referenced but no generation recorded')
   await putFinal(P('r', 2), 'no record at all')
@@ -1271,8 +1271,8 @@ test('cleanupOnDelete：沒有可信版本的 final/ 物件(附件沒記 generat
   const { s, calls } = spied(strictStorage)
   const res = await handleCleanupOnDelete(deletedEvent('r', data), { storage: s })
   assert.deepEqual(finalRemoves(calls), [])
-  assert.deepEqual((await objectsOf('r')).sort(), [P('r', 1), P('r', 2), P('r', 3)].sort(), '只剩受保護的 final/，第一層的檔案已清掉')
-  assert.deepEqual(res.kept.map((k) => [k.path, k.reason]).sort(), [[P('r', 1), 'no-trusted-generation'], [P('r', 2), 'no-trusted-generation'], [P('r', 3), 'manual-protected']].sort())
+  assert.deepEqual((await objectsOf('r')).sort(), ['attachments/r/old-legacy.pdf', P('r', 1), P('r', 2), P('r', 3)].sort(), '有待確認附件(url 通不過驗證)：受保護的 final/ 與無法確認歸屬的第一層物件都不刪')
+  assert.deepEqual(res.kept.map((k) => [k.path, k.reason]).sort(), [['attachments/r/old-legacy.pdf', 'unconfirmed-ownership'], [P('r', 1), 'attachment-conflict'], [P('r', 2), 'no-trusted-generation'], [P('r', 3), 'manual-protected']].sort())
   assert.equal(await readObject(P('r', 2)), 'no record at all')
 })
 
@@ -1885,5 +1885,74 @@ test('auto 重試入口(sweep)遵守同一保護：待人工確認的附件牽�
     assert.deepEqual(calls.remove, [], '沒有任何刪除請求')
     assert.equal(await readObject(P), 'protected body')
     assert.deepEqual((await getRequest('p')).pendingFinalCleanup, [autoEntry])
+  }
+})
+
+// ── cleanupOnDelete 也套用保護清單：刪除前快照裡待人工確認的附件，優先於同路徑的 auto / generation 證據 ─────────────────
+// 候選路徑只用來阻止刪除；已刪除的需求文件不會被重建(沒有任何 Firestore 寫入)；其他無衝突的物件照常清理，final/ 只用原 generation + ifGenerationMatch。
+async function conflictSnapshot(variant) {
+  const snap = await completedRequest('r', 1)
+  const [A] = snap.attachments
+  const P = 'attachments/r/final/dddddddddddd-0-conflict.pdf'
+  const Q = 'attachments/r/final/eeeeeeeeeeee-0-elsewhere.pdf'
+  await putWithToken(P, 'conflict final body', 'tokP')
+  if (variant === 'mismatch') await putWithToken(Q, 'elsewhere final body', 'tokQ')
+  const genP = (await storage.stat(P)).generation
+  const rec = variant === 'bucket'
+    ? { name: '衝突.pdf', url: urlFor('some-other-project.appspot.com', P, 'x'), size: 19, storagePath: P, generation: genP }
+    : { name: '衝突.pdf', url: urlFor(bucket().name, P, 'tokP'), size: 19, storagePath: Q, generation: genP }
+  const autoEntry = { path: P, generation: genP, retry: 'auto', reason: 'commit-unconfirmed' }
+  const data = { ...snap, attachments: [...snap.attachments, rec], pendingFinalCleanup: [autoEntry] } // 刪除前的文件快照
+  await db.collection('requests').doc('r').delete()
+  return { A, P, Q, genP, rec, data }
+}
+
+for (const variant of ['bucket', 'mismatch']) {
+  test(`cleanupOnDelete(${variant === 'bucket' ? 'URL 指向其他 bucket' : 'URL 與 storagePath 不一致'})：快照裡待人工確認的附件與同路徑 generation 相符的 auto 記錄 → 同一事件執行兩次，受保護路徑的刪除請求數 0、0；物件內容與版本不變；沒有重建需求文件；無衝突的正常附件首次帶原版本清理`, async () => {
+    const { A, P, Q, genP, data } = await conflictSnapshot(variant)
+    const event = deletedEvent('r', data)
+    const perRun = []
+    for (let i = 0; i < 2; i++) {
+      const { s, calls } = spied(strictStorage)
+      const res = await handleCleanupOnDelete(event, { storage: s })
+      perRun.push(calls.remove.filter((c) => c.path === P || c.path === Q).length)
+      assert.ok(res.kept.some((k) => k.path === P && k.reason === 'attachment-conflict'), '受保護的路徑回報為 attachment-conflict(保留)')
+      if (i === 0) assert.deepEqual(finalRemoves(calls).map((c) => [c.path, c.opts.ifGenerationMatch]), [[A.storagePath, A.generation]], '無衝突的正常附件首次帶原 generation 清掉')
+      else assert.deepEqual(calls.remove, [], '事件重送：沒有任何刪除請求')
+      assert.equal((await storage.stat(P)).generation, genP, '物件版本不變')
+      assert.equal(await readObject(P), 'conflict final body', '物件內容不變')
+      if (variant === 'mismatch') assert.equal(await readObject(Q), 'elsewhere final body')
+      assert.ok(!(await exists('r')), '沒有重建已刪除的需求文件')
+    }
+    assert.deepEqual(perRun, [0, 0], '兩輪對受保護路徑的刪除請求數')
+    assert.ok(!(await objectsOf('r')).includes(A.storagePath))
+  })
+}
+
+test('cleanupOnDelete 走實際觸發器入口(cleanupOnDelete.run)：同一事件執行兩次，受保護的 final/ 物件內容與版本不變，正常附件首次清掉', async () => {
+  const { A, P, genP, data } = await conflictSnapshot('bucket')
+  const event = deletedEvent('r', data)
+  await cleanupOnDelete.run(event)
+  assert.ok(!(await objectsOf('r')).includes(A.storagePath), '正常附件被清掉')
+  await cleanupOnDelete.run(event)
+  assert.equal((await storage.stat(P)).generation, genP)
+  assert.equal(await readObject(P), 'conflict final body')
+  assert.deepEqual(await objectsOf('r'), [P])
+})
+
+test('cleanupOnDelete 的日誌只留需求 ID、保留的路徑與原因，不含下載 token 或完整下載 URL', async () => {
+  const { data } = await conflictSnapshot('bucket')
+  const lines = []
+  // logger 的 WARNING 走 stderr、INFO 走 stdout：兩個都擷取
+  const origOut = process.stdout.write.bind(process.stdout)
+  const origErr = process.stderr.write.bind(process.stderr)
+  process.stdout.write = (chunk, ...rest) => { lines.push(String(chunk)); return origOut(chunk, ...rest) }
+  process.stderr.write = (chunk, ...rest) => { lines.push(String(chunk)); return origErr(chunk, ...rest) }
+  try { await handleCleanupOnDelete(deletedEvent('r', data), { storage: spied(strictStorage).s }) } finally { process.stdout.write = origOut; process.stderr.write = origErr }
+  const warn = lines.filter((l) => l.includes('附件資料夾裡有受保護'))
+  assert.ok(warn.length >= 1, '有留下結構化的 WARNING')
+  for (const l of warn) {
+    assert.ok(l.includes('"id":"r"') && l.includes('attachment-conflict'))
+    assert.ok(!l.includes('tokP') && !l.includes('token=') && !l.includes('alt=media') && !l.includes('https://'), '日誌不含 token 或下載 URL')
   }
 })
