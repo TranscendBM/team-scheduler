@@ -1,6 +1,6 @@
 # 發稿流程修正：部署切換、回滾與舊版頁面行為
 
-分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `61e20de`(再上一輪 `11a66b2`)，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
+分支 `fix/request-flow-validation`(基準 `215681d`；上一輪審查基準 `1526de5`(再上一輪 `61e20de`)，本修訂是它之上的新 commit，SHA 見交付說明)。這份只是審查與日後部署用的說明，**這個分支尚未部署**。
 本修訂：附件複本改成「每次操作獨占的路徑」(`final/{opId}-{序號}-{檔名}`)，已發布的複本在後端也不會被其他完成或編輯操作覆蓋；下載 token 只在發布前設定一次，與發布的物件一致；失敗清理只刪這次操作獨占、沒被引用的複本，結果或版本無法確認就保留並記錄待清理；回滾必須保留支援 `final/` 的 `previewFile`、`notifyOnAssign`、`notifyOnReassign`。
 本輪再補：編輯移除 `final/` 附件時，只刪「交易裡讀到的舊附件紀錄」上的物件版本(帶 generation 前置條件)；結案清理把「是否仍被引用」與「有沒有可信 generation」分開判斷，並**逐一**處理附件：只移除已確認刪除或確認不存在的附件紀錄(交易合併回目前清單)，部分成功時不會留下失效連結，也不會用舊快照覆蓋並行的新資料；**路徑無法安全解析的附件不算已清理**(無法解析路徑不等於物件不存在)，原紀錄與 URL 保留並記人工確認原因。
 
@@ -105,11 +105,23 @@
 **Functions 測試的啟動檢查(只用於測試，不影響正式環境的正常執行)**：`functions/test/setup-env.mjs`(`node --import`，在載入 Functions 與 Firebase Admin 之前執行；`npm test`、`test:integration` 與 `npm run test:rules` 的整合測試都使用)會先檢查**繼承的環境**(`FIREBASE_CONFIG`、`GCLOUD_PROJECT`、`GOOGLE_CLOUD_PROJECT`、`STORAGE_BUCKET` 等)：
 - **`FIREBASE_CONFIG` 支援兩種格式，跟 Firebase Admin SDK 一樣**：以 `{` 開頭＝**內嵌 JSON**；否則是 **JSON 檔案的路徑**(SDK 會從檔案載入專案與 bucket)。啟動檢查在載入 SDK 之前兩種都處理：讀檔或解析，驗證內容是設定物件(`projectId`、`storageBucket` 若存在必須是非空字串)，並把它們納入專案／bucket 衝突檢查。空字串視為未設定(SDK 也是)。
 - **在載入 Functions 或 Firebase Admin SDK 之前以非零狀態結束**(`[test-env:原因]` 寫到 stderr)的情況：指向正式專案或正式 bucket(`production-project`、`production-bucket`)；專案來源互相矛盾(`project-conflict`)；專案與 bucket 矛盾或 bucket 與核准的不同(`bucket-conflict`)；專案不在核准表(`project-not-approved`)；**設定檔讀不到(`firebase-config-unreadable`)、JSON 格式錯誤(`firebase-config-invalid-json`)、內容不是設定物件或欄位型別錯誤(`firebase-config-invalid`)——這些錯誤設定一律不當成「未設定」**，否則 SDK 之後仍會從檔案載入正式專案與 bucket。
-- **不能用 demo 值掩蓋錯誤設定**：失敗時不覆蓋、不改用 demo 繼續、不開啟 bucket、不發出任何 Storage 請求。只有「確實沒有設定專案、也沒有任何矛盾」才沿用 demo 預設。錯誤訊息只有原因，**不輸出設定檔路徑、檔案內容或憑證**。
+- **不能用 demo 值掩蓋錯誤設定**：失敗時不覆蓋、不改用 demo 繼續、不開啟 bucket、不發出任何 Storage 請求。只有「確實沒有設定專案、也沒有任何矛盾」才沿用 demo 預設。錯誤訊息**只有原因碼與固定說明**：不插入 projectId、bucket 名稱、環境變數值、設定檔路徑、檔案內容或底層錯誤原文(它們可能含憑證或機敏路徑)；子程序測試用獨一無二的假值斷言標準輸出與錯誤輸出都不含這些值。
 - 完全沒有指定專案時，才使用核准的 `demo-team-scheduler-rules` 與它的 demo bucket(所以預覽、通知等測試的 URL fixtures 都是 demo bucket)。
 - 純函式測試用 mock；需要實際 Storage 的測試只連本機 Emulator。這個檢查有獨立子程序測試(`test/testBootstrap.test.js`，用暫存的假設定檔與假 Storage 計數器)：無設定選到 demo；合法的 demo 設定檔(檔案或內嵌)通過且載入後仍選到 demo；正式專案、正式 bucket、檔案不存在或無法讀取、不是合法 JSON、不是設定物件、格式錯誤的內嵌 JSON、與其他環境變數衝突，**都在載入 SDK／Functions 前非零退出**(退出碼 1、有對應原因、沒有走到載入標記、不輸出檔案內容)，子程序的 Storage 指向一個只計數的假伺服器，**拒絕案例的 Storage 請求數都是 0**。已知範圍：`bucketConfig.js` 在 Functions 執行時只讀內嵌 JSON 形式的 `FIREBASE_CONFIG`(Cloud Functions runtime 設的就是內嵌 JSON)；測試啟動檢查比它嚴格，會把檔案路徑形式也驗證過再放行，沒有改動正式 Functions 的行為。
 
 **部署與驗收前的核對(不需要任何 Storage 請求)**：(1) `firebase use` / `--project` 與要部署的環境一致；(2) 審查 `APPROVED_BUCKETS` 的變更(新增的隔離專案列只能對應自己的 bucket)；(3) `npm test` 內的 `bucketConfig.test.js` 通過(含「設定錯誤時 Storage 呼叫數 = 0」)；(4) 部署後在目標專案確認 Cloud Logging 沒有上述 ERROR。**不得用正式 bucket 來通過隔離驗收**：隔離測試專案的所有驗收只能使用該專案自己的 bucket 與資料。本輪沒有執行任何雲端驗收或部署。
+
+### 隔離雲端測試專案的驗收前提與目前狀態(真實 Cloud Storage 驗收的先決條件)
+
+**真實 Cloud Storage 驗收只能在「已確認的隔離測試專案」進行。** 開始前必須先做**唯讀**核對，全部成立才能繼續；任何一項不成立就**停止並回報**，不要自行建立資源、借用正式憑證或正式 bucket、修改或部署 Storage Rules，也不要拿 Emulator 結果當成真實驗收：
+1. 有**不同於正式環境的獨立 Firebase／Google Cloud 專案**(專案 ID 不是 `team-scheduler-dc7ce`)。
+2. 有**由該測試專案擁有的獨立 bucket**(可用該專案的資源清單確認歸屬；bucket 名稱不得是正式 bucket)。
+3. 執行身分是**只對該測試專案有權限**的身分(不是同時能操作正式專案的帳號或憑證)，權限足以做驗收。
+4. 程式核准表(`functions/bucketConfig.js` 的 `APPROVED_BUCKETS`)已有一列把該專案 ID 對應到它自己的 bucket(經審查的程式變更)。
+5. 所有操作明確指定測試專案與 bucket(`--project`、bucket 名稱)，不依賴 CLI 預設目標(`.firebaserc` 的預設是正式專案)。
+6. 不必修改或部署 Storage Rules 就能測。
+
+**本輪(2026-12-03)核對結果：沒有通過，已停止，沒有執行任何雲端驗收，也沒有部署任何函式。** 唯讀核對只看本機檔案：`.firebaserc` 只有正式專案；`firebase.json` 的站台與 Functions 都是正式專案；`APPROVED_BUCKETS` 只有正式專案與本機 Emulator 的 demo 專案；`TESTING.md`、`FIREBASE_MIGRATION.md` 與腳本裡沒有任何隔離雲端專案或 bucket 的紀錄；環境裡沒有隔離專案專用的憑證(`GOOGLE_APPLICATION_CREDENTIALS`、`FIREBASE_TOKEN` 都沒設)。**缺少**：獨立測試專案 ID、由它擁有的 bucket、只對它有權限的執行身分，以及核准表裡對應的那一列。本機登入的 Firebase CLI 帳號是平常用來部署正式專案的帳號(依 .firebaserc 的預設專案推斷，本輪沒有向雲端查詢)，**不能**拿來當作隔離驗收的身分，所以本輪也沒有用它列出或操作任何雲端專案。
 
 ### 函式清單、部署範圍與回滾相容性
 

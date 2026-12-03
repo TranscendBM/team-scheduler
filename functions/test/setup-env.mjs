@@ -7,6 +7,7 @@ import { checkTestEnv } from './testEnvGuard.mjs'
 
 const result = checkTestEnv(process.env)
 if (!result.ok) {
+  // 只輸出原因碼與固定說明(不含專案、bucket、環境變數值、設定檔路徑或內容)
   console.error(`[test-env:${result.reason}] ${result.message}`)
   process.exit(1)
 }

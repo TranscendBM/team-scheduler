@@ -180,3 +180,73 @@ test('實際的測試初始化(獨立子程序)：FIREBASE_CONFIG 是 JSON 檔�
     })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+// ── 錯誤訊息只有原因碼與固定說明：不含 projectId、bucket 名稱、環境變數值、設定檔路徑、檔案內容或底層錯誤原文 ──
+test('實際的測試初始化(獨立子程序)：專案衝突、未核准專案、bucket 衝突的假值不出現在標準輸出與錯誤輸出；仍有正確原因碼、退出碼 1、未載入 SDK、假 Storage 請求數 0；合法 demo 設定可啟動', async () => {
+  // 每個假值都獨一無二，才能確認它們沒有被插進訊息
+  const V = { projA: 'fake-conflict-proj-AAA-7781', projB: 'fake-conflict-proj-BBB-9923', unapproved: 'fake-unapproved-proj-4410', bucket: 'fake-bucket-5532.example-bucket', cfgProj: 'fake-cfgfile-proj-6602', cfgBucket: 'fake-cfgfile-bucket-8841.example', dir: 'fake-secret-dir-3319', secretText: 'FAKE-SECRET-FILE-CONTENT-2208', envSecret: 'fake-env-secret-value-1175' }
+  const dir = mkdtempSync(join(tmpdir(), `${V.dir}-`))
+  const file = (name, content) => { const p = join(dir, name); writeFileSync(p, typeof content === 'string' ? content : JSON.stringify(content)); return p }
+  try {
+    await withFakeStorage(async ({ port, hits }) => {
+      const ok = await runChild({ GCLOUD_PROJECT: DEMO_PROJECT_ID, STORAGE_BUCKET: DEMO_BUCKET }, port)
+      assert.equal(ok.code, 0, '對照組：合法 demo 設定可啟動')
+      assert.ok(ok.out.includes('LOADED'))
+
+      const cases = [
+        ['專案衝突(環境變數)', { GCLOUD_PROJECT: V.projA, GOOGLE_CLOUD_PROJECT: V.projB }, 'project-conflict'],
+        ['專案衝突(設定檔 vs 環境變數)', { FIREBASE_CONFIG: file('c1.json', { projectId: V.cfgProj, note: V.secretText }), GCLOUD_PROJECT: V.projA }, 'project-conflict'],
+        ['未核准專案(環境變數)', { GCLOUD_PROJECT: V.unapproved }, 'project-not-approved'],
+        ['未核准專案(設定檔)', { FIREBASE_CONFIG: file('c2.json', { projectId: V.unapproved, note: V.secretText }) }, 'project-not-approved'],
+        ['未核准專案(內嵌 JSON)', { FIREBASE_CONFIG: JSON.stringify({ projectId: V.unapproved }) }, 'project-not-approved'],
+        ['bucket 衝突(環境變數)', { GCLOUD_PROJECT: DEMO_PROJECT_ID, STORAGE_BUCKET: V.bucket }, 'bucket-conflict'],
+        ['bucket 衝突(設定檔)', { FIREBASE_CONFIG: file('c3.json', { projectId: DEMO_PROJECT_ID, storageBucket: V.cfgBucket, note: V.secretText }) }, 'bucket-conflict'],
+        ['bucket 衝突(設定檔 vs 環境變數)', { FIREBASE_CONFIG: file('c4.json', { projectId: DEMO_PROJECT_ID, storageBucket: DEMO_BUCKET }), STORAGE_BUCKET: V.bucket, SOME_SECRET: V.envSecret }, 'bucket-conflict'],
+        ['設定檔讀不到', { FIREBASE_CONFIG: join(dir, `${V.dir}-missing.json`), SOME_SECRET: V.envSecret }, 'firebase-config-unreadable'],
+        ['設定檔不是 JSON', { FIREBASE_CONFIG: file('c5.txt', `not json ${V.secretText}`) }, 'firebase-config-invalid-json'],
+        ['設定檔欄位型別錯誤', { FIREBASE_CONFIG: file('c6.json', { projectId: 12345, storageBucket: V.cfgBucket, note: V.secretText }) }, 'firebase-config-invalid'],
+      ]
+      const all = Object.values(V)
+      const report = []
+      for (const [label, env, reason] of cases) {
+        const r = await runChild(env, port)
+        assert.equal(r.code, 1, `${label}：退出碼必須是 1`)
+        assert.ok(r.err.includes(`[test-env:${reason}]`), `${label}：要有原因碼 ${reason}`)
+        assert.ok(!r.out.includes('PROBE_START') && !r.out.includes('LOADED'), `${label}：未載入 SDK／Functions`)
+        for (const v of all) {
+          assert.ok(!r.out.includes(v) && !r.err.includes(v), `${label}：輸出不得含假值 ${v}`)
+        }
+        for (const real of [PRODUCTION_PROJECT_ID, PRODUCTION_BUCKET, DEMO_BUCKET, tmpdir()]) {
+          assert.ok(!r.err.includes(real) && !r.out.includes(real), `${label}：輸出不得含專案、bucket 或設定檔所在目錄`)
+        }
+        // 輸出只有一行：原因碼 + 固定說明
+        assert.match(r.err.trim(), /^\[test-env:[a-z-]+\] [^\n]+$/, `${label}：只有原因碼與固定說明一行`)
+        report.push(`${label}: exit=${r.code}, reason=${reason}, storageRequests=${hits.length}`)
+      }
+      assert.equal(hits.length, 0, '假 Storage 收到的請求數必須是 0')
+      console.log(report.join('\n'))
+    })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('checkTestEnv 的所有失敗訊息都是固定說明(純函式)：不含傳入的專案、bucket、路徑或檔案內容', () => {
+  const secret = 'PURE-SECRET-VALUE-0042'
+  const readFile = () => { throw new Error(`EACCES: permission denied, open '/secret/${secret}/cfg.json'`) }
+  const inputs = [
+    [{ GCLOUD_PROJECT: `${secret}-a`, GOOGLE_CLOUD_PROJECT: `${secret}-b` }, undefined],
+    [{ GCLOUD_PROJECT: `${secret}-unapproved` }, undefined],
+    [{ GCLOUD_PROJECT: DEMO_PROJECT_ID, STORAGE_BUCKET: `${secret}-bucket` }, undefined],
+    [{ FIREBASE_CONFIG: `/secret/${secret}/cfg.json` }, readFile],
+    [{ FIREBASE_CONFIG: `{ "projectId": "${secret}` }, undefined],
+    [{ FIREBASE_CONFIG: JSON.stringify({ projectId: 5, storageBucket: secret }) }, undefined],
+    [{ GCLOUD_PROJECT: PRODUCTION_PROJECT_ID }, undefined],
+    [{ STORAGE_BUCKET: PRODUCTION_BUCKET }, undefined],
+  ]
+  for (const [env, reader] of inputs) {
+    const r = checkTestEnv(env, undefined, reader)
+    assert.equal(r.ok, false)
+    assert.ok(!r.message.includes(secret), r.reason)
+    assert.ok(!r.message.includes(PRODUCTION_PROJECT_ID) && !r.message.includes(PRODUCTION_BUCKET) && !r.message.includes(DEMO_BUCKET), r.reason)
+    assert.ok(!/EACCES|ENOENT|SyntaxError|permission denied/i.test(r.message), '不含底層錯誤原文')
+  }
+})
