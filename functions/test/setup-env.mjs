@@ -10,4 +10,5 @@ if (!result.ok) {
   console.error(`[test-env:${result.reason}] ${result.message}`)
   process.exit(1)
 }
-if (result.defaulted) process.env.GCLOUD_PROJECT = result.project
+// 已通過檢查的專案(預設的 demo，或 FIREBASE_CONFIG 檔案/內嵌 JSON 裡驗證過的專案)：沒有 GCLOUD_PROJECT 時補上，讓後面的 bucketConfig 看到同一個專案
+if (!process.env.GCLOUD_PROJECT) process.env.GCLOUD_PROJECT = result.project

@@ -7,7 +7,10 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { checkTestEnv, DEMO_PROJECT_ID } from './testEnvGuard.mjs'
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { checkTestEnv, parseFirebaseConfig, DEMO_PROJECT_ID } from './testEnvGuard.mjs'
 import { APPROVED_BUCKETS, PRODUCTION_BUCKET, PRODUCTION_PROJECT_ID } from '../bucketConfig.js'
 
 const SETUP = new URL('./setup-env.mjs', import.meta.url).href
@@ -18,6 +21,7 @@ const BASE = Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'windir', 'TEMP',
 
 // 子程序：先過 setup-env(--import)，才載入 bucketConfig 與整個 Functions(index.js)；載入成功才印 LOADED
 const PROBE = `
+console.log('PROBE_START')
 const bc = await import(${JSON.stringify(BC_URL)})
 const idx = await import(${JSON.stringify(INDEX_URL)})
 console.log('LOADED ' + JSON.stringify({ project: process.env.GCLOUD_PROJECT, bucket: bc.getTrustedBucket(), previewResolver: typeof idx.resolveAttachmentPath }))
@@ -96,4 +100,83 @@ test('實際的測試初始化(獨立子程序)：無設定選到 demo 專案與
     assert.equal(hits.length, 0, `假 Storage 收到的請求數必須是 0：${hits.join(', ')}`)
     assert.deepEqual(counts, rejected.map(() => 0), '每個拒絕案例之後的累計請求數都是 0')
   })
+})
+
+// ── FIREBASE_CONFIG 的兩種格式：內嵌 JSON 或 JSON 檔案路徑(Firebase Admin SDK 都接受)；錯誤設定不能當成「未設定」 ──
+// 用暫存測試設定檔(內容是假的，沒有任何真實憑證；檔案內放一個哨兵字串，確認錯誤訊息不會輸出檔案內容)。
+const SENTINEL = 'SECRET-SENTINEL-do-not-print-7f3a'
+
+test('parseFirebaseConfig(純函式)：內嵌 JSON 與檔案路徑；讀不到、格式錯誤、非設定物件、欄位型別錯誤一律失敗，不當成未設定', () => {
+  const read = (map) => (p) => { if (!(p in map)) throw new Error('ENOENT'); return map[p] }
+  assert.deepEqual(parseFirebaseConfig(undefined), { ok: true })
+  assert.deepEqual(parseFirebaseConfig(''), { ok: true }, '空字串視為未設定(跟 Admin SDK 一樣)')
+  assert.deepEqual(parseFirebaseConfig('{"projectId":"p","storageBucket":"b"}'), { ok: true, projectId: 'p', storageBucket: 'b' })
+  assert.deepEqual(parseFirebaseConfig('/cfg.json', read({ '/cfg.json': '{"projectId":"p"}' })), { ok: true, projectId: 'p', storageBucket: undefined })
+  const bad = [
+    ['{bad json', undefined, 'firebase-config-invalid-json'],
+    ['/missing.json', read({}), 'firebase-config-unreadable'],
+    ['/a.json', read({ '/a.json': 'not json' }), 'firebase-config-invalid-json'],
+    ['/a.json', read({ '/a.json': '[]' }), 'firebase-config-invalid'],
+    ['/a.json', read({ '/a.json': '"text"' }), 'firebase-config-invalid'],
+    ['/a.json', read({ '/a.json': 'null' }), 'firebase-config-invalid'],
+    ['/a.json', read({ '/a.json': '5' }), 'firebase-config-invalid'],
+    ['{"projectId": 5}', undefined, 'firebase-config-invalid'],
+    ['/a.json', read({ '/a.json': '{"storageBucket": ["x"]}' }), 'firebase-config-invalid'],
+    [' {"projectId":"p"}', read({}), 'firebase-config-unreadable'], // 前面有空白：SDK 會當成路徑去讀，這裡一致
+  ]
+  for (const [value, reader, reason] of bad) { const r = parseFirebaseConfig(value, reader); assert.equal(r.ok, false, value); assert.equal(r.reason, reason, value) }
+})
+
+test('實際的測試初始化(獨立子程序)：FIREBASE_CONFIG 是 JSON 檔案路徑——正式專案/正式 bucket、讀不到、格式錯誤、非設定物件、與其他環境變數衝突 → 載入 SDK/Functions 前非零結束、Storage 請求數 0；合法 demo 設定檔通過', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tbm-fbconfig-'))
+  const file = (name, content) => { const p = join(dir, name); writeFileSync(p, typeof content === 'string' ? content : JSON.stringify(content)); return p }
+  const dirAsFile = join(dir, 'a-directory'); mkdirSync(dirAsFile)
+  try {
+    await withFakeStorage(async ({ port, hits }) => {
+      // 對照組：合法的 demo 設定檔 → 通過，載入後仍選到 demo 專案與 demo bucket
+      const okFile = file('demo.json', { projectId: DEMO_PROJECT_ID, storageBucket: DEMO_BUCKET, databaseURL: 'https://x.invalid' })
+      const ok = await runChild({ FIREBASE_CONFIG: okFile }, port)
+      assert.equal(ok.code, 0, ok.err)
+      assert.ok(ok.out.includes('PROBE_START'))
+      assert.deepEqual(JSON.parse(ok.out.match(/LOADED (.*)/)[1]), { project: DEMO_PROJECT_ID, bucket: DEMO_BUCKET, previewResolver: 'function' })
+      // 合法的 demo 內嵌 JSON 也通過；只有 {}(確實沒有專案)沿用 demo 預設
+      const inlineDemo = await runChild({ FIREBASE_CONFIG: JSON.stringify({ projectId: DEMO_PROJECT_ID, storageBucket: DEMO_BUCKET }) }, port)
+      assert.equal(inlineDemo.code, 0, inlineDemo.err)
+      const emptyObj = await runChild({ FIREBASE_CONFIG: '{}' }, port)
+      assert.equal(emptyObj.code, 0, emptyObj.err)
+      assert.equal(JSON.parse(emptyObj.out.match(/LOADED (.*)/)[1]).project, DEMO_PROJECT_ID)
+
+      const rejected = [
+        ['檔案內是正式專案', { FIREBASE_CONFIG: file('prod-project.json', { projectId: PRODUCTION_PROJECT_ID, [`x${SENTINEL}`]: 1 }) }, 'production-project'],
+        ['檔案內是正式 bucket', { FIREBASE_CONFIG: file('prod-bucket.json', { storageBucket: PRODUCTION_BUCKET, note: SENTINEL }) }, 'production-bucket'],
+        ['檔案內 demo 專案配正式 bucket', { FIREBASE_CONFIG: file('mixed.json', { projectId: DEMO_PROJECT_ID, storageBucket: PRODUCTION_BUCKET }) }, 'production-bucket'],
+        ['檔案不存在', { FIREBASE_CONFIG: join(dir, 'does-not-exist.json') }, 'firebase-config-unreadable'],
+        ['路徑是目錄(無法讀取)', { FIREBASE_CONFIG: dirAsFile }, 'firebase-config-unreadable'],
+        ['檔案不是合法 JSON', { FIREBASE_CONFIG: file('not-json.txt', `this is not json ${SENTINEL}`) }, 'firebase-config-invalid-json'],
+        ['檔案是 JSON 陣列', { FIREBASE_CONFIG: file('array.json', `["${SENTINEL}"]`) }, 'firebase-config-invalid'],
+        ['檔案是 JSON 字串', { FIREBASE_CONFIG: file('string.json', `"${SENTINEL}"`) }, 'firebase-config-invalid'],
+        ['檔案是 null', { FIREBASE_CONFIG: file('null.json', 'null') }, 'firebase-config-invalid'],
+        ['檔案內 projectId 型別錯誤', { FIREBASE_CONFIG: file('bad-type.json', { projectId: 12345, note: SENTINEL }) }, 'firebase-config-invalid'],
+        ['格式錯誤的內嵌 JSON', { FIREBASE_CONFIG: `{ "projectId": "${SENTINEL}` }, 'firebase-config-invalid-json'],
+        ['內嵌 JSON 欄位型別錯誤', { FIREBASE_CONFIG: JSON.stringify({ storageBucket: 5 }) }, 'firebase-config-invalid'],
+        ['檔案內專案與 GCLOUD_PROJECT 衝突', { FIREBASE_CONFIG: file('demo2.json', { projectId: DEMO_PROJECT_ID }), GCLOUD_PROJECT: 'some-other-project' }, 'project-conflict'],
+        ['檔案內專案與 GOOGLE_CLOUD_PROJECT 衝突', { FIREBASE_CONFIG: file('demo3.json', { projectId: DEMO_PROJECT_ID }), GOOGLE_CLOUD_PROJECT: 'some-other-project' }, 'project-conflict'],
+        ['檔案內 bucket 與 STORAGE_BUCKET 衝突', { FIREBASE_CONFIG: file('demo4.json', { projectId: DEMO_PROJECT_ID, storageBucket: DEMO_BUCKET }), STORAGE_BUCKET: 'another-bucket' }, 'bucket-conflict'],
+        ['檔案內 bucket 與專案核准的 bucket 衝突', { FIREBASE_CONFIG: file('demo5.json', { projectId: DEMO_PROJECT_ID, storageBucket: 'another-bucket' }) }, 'bucket-conflict'],
+        ['檔案內專案與環境變數的正式 bucket 衝突', { FIREBASE_CONFIG: file('demo6.json', { projectId: DEMO_PROJECT_ID }), STORAGE_BUCKET: PRODUCTION_BUCKET }, 'production-bucket'],
+      ]
+      const report = []
+      for (const [label, env, reason] of rejected) {
+        const r = await runChild(env, port)
+        assert.notEqual(r.code, 0, `${label}：必須以非零狀態結束`)
+        assert.ok(r.err.includes(`[test-env:${reason}]`), `${label}：要回報原因 ${reason}：${r.err}`)
+        assert.ok(!r.out.includes('PROBE_START') && !r.out.includes('LOADED'), `${label}：不得走到 SDK／Functions 載入標記`)
+        assert.ok(!r.err.includes(SENTINEL) && !r.out.includes(SENTINEL), `${label}：不得輸出設定檔內容`)
+        assert.ok(!r.err.includes(dir), `${label}：不輸出設定檔路徑`)
+        report.push(`${label}: exit=${r.code}, reason=${reason}, storageRequests=${hits.length}`)
+      }
+      assert.equal(hits.length, 0, `假 Storage 收到的請求數必須是 0：${hits.join(', ')}`)
+      console.log(report.join('\n'))
+    })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
