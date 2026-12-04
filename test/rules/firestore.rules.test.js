@@ -4,6 +4,7 @@
 // 從機制上就避免誤連/誤寫正式資料庫。
 //
 // 執行方式：npm run test:rules（需要本機已安裝 Java，供 Firestore Emulator 使用）
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest'
 import {
@@ -100,7 +101,7 @@ describe('whitelisted() — 白名單與停用帳號', () => {
 describe('requests create — 必要欄位/型別/允許欄位驗證', () => {
   const base = {
     urgent: false, region: 'SD1', projectName: '測試專案', docTypes: ['Banner'],
-    dueDate: '2026-08-01', description: '', attachments: [],
+    dueDate: '2026-08-01', description: '', attachments: [], pendingAttachments: 0,
     submittedByName: 'Planner SD1', status: 'pending', createdAt: serverTimestamp(),
   }
 
@@ -128,94 +129,122 @@ describe('requests create — 必要欄位/型別/允許欄位驗證', () => {
     await assertFails(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), { ...base, submittedBy: PLANNER_SD1, attachments: 'not-a-list' }))
   })
 
-  it('attachments 合法(name/url/size 齊全且型別正確)成功', async () => {
-    await assertSucceeds(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 1024 }],
+  // 附件只能由可信後端寫入(見 firestore.rules 的附件說明)：新需求一律以「空清單」建立，不論附件長什麼樣子都不能直接帶入
+  const att = (id, n, extra = {}) => ({ name: `a${n}.pdf`, url: 'https://example.com/a.pdf', size: 100, storagePath: `attachments/${id}/a${n}.pdf`, ...extra })
+  it('建立時直接帶入非空 attachments 一律被擋：1 筆、10 筆、11 筆、有或沒有 storagePath、指向 final/ 底下', async () => {
+    const col = () => collection(dbAs(PLANNER_SD1), 'requests')
+    const mk = (n) => Array.from({ length: n }, (_, i) => ({ name: `f${i}.pdf`, url: 'https://example.com/f.pdf', size: 100 }))
+    await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, attachments: mk(1) }))
+    await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, attachments: mk(10) }))
+    await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, attachments: mk(11) }))
+    await assertFails(setDoc(doc(dbAs(PLANNER_SD1), 'requests', 'req-known-1'), { ...base, submittedBy: PLANNER_SD1, attachments: [att('req-known-1', 1)] }))
+    await assertFails(setDoc(doc(dbAs(PLANNER_SD1), 'requests', 'req-known-2'), { ...base, submittedBy: PLANNER_SD1, attachments: [att('req-known-2', 1, { storagePath: 'attachments/req-known-2/final/a.pdf' })] }))
+  })
+
+  it('建立時 attachments 必須是空陣列：空清單成功(無附件送出)；缺少、null、物件、字串都被擋', async () => {
+    const col = () => collection(dbAs(PLANNER_SD1), 'requests')
+    await assertSucceeds(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, attachments: [] }))
+    for (const bad of [null, {}, 'x', 0]) await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, attachments: bad }))
+    const { attachments: _omit, ...noAtt } = base
+    await assertFails(addDoc(col(), { ...noAtt, submittedBy: PLANNER_SD1 }))
+  })
+})
+
+describe('requests — 附件還沒存完不能審核(pendingAttachments)', () => {
+  const base = {
+    urgent: false, region: 'SD1', projectName: '測試專案', docTypes: ['Banner'],
+    dueDate: '2026-08-01', description: '', attachments: [],
+    submittedByName: 'Planner SD1', status: 'pending', createdAt: serverTimestamp(),
+  }
+  const att = (id, n) => ({ name: `a${n}.pdf`, url: 'https://example.com/a.pdf', size: 100, storagePath: `attachments/${id}/a${n}.pdf` })
+
+  it('建立時一定要帶 pendingAttachments(沒帶 → 擋)；是 0 到 10 的整數', async () => {
+    const col = () => collection(dbAs(PLANNER_SD1), 'requests')
+    await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1 }))
+    await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, pendingAttachments: -1 }))
+    await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, pendingAttachments: 11 }))
+    await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, pendingAttachments: 1.5 }))
+    await assertFails(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, pendingAttachments: '2' }))
+    await assertSucceeds(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, pendingAttachments: 0 }))
+    await assertSucceeds(addDoc(col(), { ...base, submittedBy: PLANNER_SD1, pendingAttachments: 3 }))
+  })
+
+  // 附件鎖只能由可信後端(callable completeRequestAttachments / cancelRequestUpload，見 functions/test/requestUploads.test.js)解除：
+  // 客戶端不能把 pendingAttachments 歸零、改成別的數字，也不能在鎖住時寫附件或改任何欄位。
+  const lockedSeed = (id, extra = {}) => seedRequest(id, { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [], pendingAttachments: 2, ...extra })
+  const submitterUpdate = (id, data) => updateDoc(doc(dbAs(PLANNER_SD1), 'requests', id), data)
+
+  it('客戶端不能自己把鎖解除：附件寫回+歸零、只歸零、改成別的數字、加上取消標記，全部被擋', async () => {
+    await lockedSeed('lock-a')
+    await assertFails(submitterUpdate('lock-a', { attachments: [att('lock-a', 1), att('lock-a', 2)], pendingAttachments: 0 }))
+    await assertFails(submitterUpdate('lock-a', { attachments: [att('lock-a', 1)], pendingAttachments: 0 }))
+    await assertFails(submitterUpdate('lock-a', { pendingAttachments: 0 }))
+    await assertFails(submitterUpdate('lock-a', { pendingAttachments: 5 }))
+    await assertFails(submitterUpdate('lock-a', { cancelRequestedAt: serverTimestamp() }))
+    await assertFails(submitterUpdate('lock-a', { attachmentsCompletedAt: serverTimestamp() }))
+  })
+
+  it('已解鎖(0)的需求也不能被客戶端重新加鎖或改旗標', async () => {
+    await lockedSeed('lock-zero', { pendingAttachments: 0 })
+    await assertFails(submitterUpdate('lock-zero', { pendingAttachments: 3 }))
+    await assertFails(submitterUpdate('lock-zero', { pendingAttachments: 0, attachments: [att('lock-zero', 1)], cancelRequestedAt: serverTimestamp() }))
+  })
+
+  it('鎖住(上傳中、取消中、異常旗標)時提交人整份都不能改：附件、其他欄位都擋', async () => {
+    for (const [id, extra] of [['lock-up', {}], ['lock-cancel', { cancelRequestedAt: Timestamp.now() }], ['lock-null', { pendingAttachments: null }], ['lock-str', { pendingAttachments: '0' }], ['lock-neg', { pendingAttachments: -1 }]]) {
+      await lockedSeed(id, extra)
+      await assertFails(submitterUpdate(id, { attachments: [att(id, 1)] }))
+      await assertFails(submitterUpdate(id, { projectName: '改名' }))
+    }
+  })
+
+  it('提交人不能自己刪除鎖住的需求(取消只能走後端)，已解鎖且沒有附件的才能刪；主管仍可刪', async () => {
+    for (const [id, extra] of [['del-up', {}], ['del-cancel', { cancelRequestedAt: Timestamp.now() }], ['del-null', { pendingAttachments: null }], ['del-str', { pendingAttachments: '0' }]]) {
+      await lockedSeed(id, extra)
+      await assertFails(deleteDoc(doc(dbAs(PLANNER_SD1), 'requests', id)))
+    }
+    await lockedSeed('del-zero', { pendingAttachments: 0 })
+    await assertSucceeds(deleteDoc(doc(dbAs(PLANNER_SD1), 'requests', 'del-zero')))
+    await seedRequest('del-legacy', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [] })
+    await assertSucceeds(deleteDoc(doc(dbAs(PLANNER_SD1), 'requests', 'del-legacy')))
+    await lockedSeed('del-mgr')
+    await assertSucceeds(deleteDoc(doc(dbAs(MANAGER), 'requests', 'del-mgr')))
+  })
+
+  it('後端完成後(解鎖，等同 callable 寫入的結果)：原有 10 筆附件的需求仍可編輯其他欄位(附件原樣送回也可以)，改附件清單被擋', async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => att('after-complete', i))
+    await lockedSeed('after-complete', { pendingAttachments: 0, attachments: ten })
+    await assertSucceeds(submitterUpdate('after-complete', { projectName: '改過', attachments: ten }))
+    await assertSucceeds(submitterUpdate('after-complete', { dueDate: '2026-12-25' }))
+    await assertFails(submitterUpdate('after-complete', { attachments: ten.slice(1) })) // 移除一個
+    await assertFails(submitterUpdate('after-complete', { attachments: [...ten.slice(1), att('after-complete', 99)] })) // 替換一個
+    await assertFails(submitterUpdate('after-complete', { attachments: [] })) // 清空
+  })
+
+  it('舊需求(沒有 pendingAttachments 欄位)：其他欄位照常編輯；直接改附件清單被擋(新增、移除、替換都要走 editRequest)；別人不能動它', async () => {
+    await seedRequest('settle-legacy', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [att('settle-legacy', 0)] })
+    await assertSucceeds(submitterUpdate('settle-legacy', { projectName: '改名' }))
+    await assertFails(submitterUpdate('settle-legacy', { attachments: [att('settle-legacy', 1)] }))
+    await assertFails(submitterUpdate('settle-legacy', { attachments: [att('settle-legacy', 0), att('settle-legacy', 1)] }))
+    await assertFails(updateDoc(doc(dbAs(PLANNER_SD2), 'requests', 'settle-legacy'), { pendingAttachments: 0 }))
+  })
+
+  it('代理人(有效期間內)也不能直接核准——核准只能走 callable', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'settings', 'reviewDelegation'), {
+        loginEmail: DESIGNER_A, personName: 'A', startsAt: Timestamp.fromMillis(Date.now() - 3600000), expiresAt: Timestamp.fromMillis(Date.now() + 3600000),
+        grantedBy: MANAGER, grantedAt: Timestamp.now(),
+      })
+    })
+    await seedRequest('delegate-direct-approve', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', pendingAttachments: 0 })
+    await assertFails(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'delegate-direct-approve'), {
+      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'],
+      reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
+    }))
+    await assertSucceeds(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'delegate-direct-approve'), {
+      status: 'rejected', reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
     }))
   })
-
-  // 附件元素允許夾帶額外欄位(不再用 a.keys().size() 擋掉多餘 key)——這是刻意的取捨，見
-  // firestore.rules isValidAttachment 的說明：驗證 10 筆附件 x storagePath/requestId 綁定，
-  // 已經逼近 Firestore「單次請求最多 1000 個運算式」的上限，每個 a.keys() 呼叫都會再吃掉
-  // 僅存的一點預算，導致合法的 10 筆附件寫入被拒。額外欄位本身不是安全漏洞(前端/Cloud Function
-  // 都只會讀取 name/url/size/storagePath 這幾個已知欄位，不會信任或執行任何未知欄位的內容)，
-  // 只是資料整潔度考量，因此在兩者衝突時選擇犧牲這項檢查。
-  it('attachments 元素夾帶額外欄位不影響合法性(不再檢查多餘 key，這是為了在 10 筆附件時符合 Firestore 1000-expression 上限的取捨)', async () => {
-    await assertSucceeds(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 1024, evil: 'x' }],
-    }))
-  })
-
-  it('attachments 元素缺少必要欄位(沒有 size)會被擋', async () => {
-    await assertFails(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf' }],
-    }))
-  })
-
-  it('attachments 元素 size 型別錯誤(字串而非數字)會被擋', async () => {
-    await assertFails(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: '1024' }],
-    }))
-  })
-
-  it('attachments 元素 size 超過合理範圍(> 10MB)會被擋', async () => {
-    await assertFails(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 20 * 1024 * 1024 }],
-    }))
-  })
-
-  it('attachments 超過 10 筆上限會被擋', async () => {
-    const attachments = Array.from({ length: 11 }, (_, i) => ({ name: `f${i}.pdf`, url: 'https://example.com/f.pdf', size: 100 }))
-    await assertFails(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), { ...base, submittedBy: PLANNER_SD1, attachments }))
-  })
-
-  it('attachments 剛好 10 筆(上限)成功', async () => {
-    const attachments = Array.from({ length: 10 }, (_, i) => ({ name: `f${i}.pdf`, url: 'https://example.com/f.pdf', size: 100 }))
-    await assertSucceeds(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), { ...base, submittedBy: PLANNER_SD1, attachments }))
-  })
-
-  // storagePath 是選填欄位，若存在必須精確符合 attachments/{這個 request 的 id}/{檔名}——
-  // 用 setDoc(已知 doc id)而不是 addDoc：addDoc 建立前不知道自動產生的 id，無法組出應該相符的 storagePath。
-  it('attachments storagePath 符合 attachments/{這個 request 的 id}/{檔名} 成功', async () => {
-    await assertSucceeds(setDoc(doc(dbAs(PLANNER_SD1), 'requests', 'req-known-1'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 1024, storagePath: 'attachments/req-known-1/a-123.pdf' }],
-    }))
-  })
-
-  it('attachments storagePath 指向別的 requestId 會被擋', async () => {
-    await assertFails(setDoc(doc(dbAs(PLANNER_SD1), 'requests', 'req-known-2'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 1024, storagePath: 'attachments/some-other-request/a-123.pdf' }],
-    }))
-  })
-
-  it('attachments storagePath 型別錯誤(不是字串)會被擋', async () => {
-    await assertFails(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 1024, storagePath: 12345 }],
-    }))
-  })
-
-  it('attachments storagePath 多一層子目錄（attachments/{id}/sub/a.pdf）會被擋', async () => {
-    await assertFails(setDoc(doc(dbAs(PLANNER_SD1), 'requests', 'req-known-3'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 1024, storagePath: 'attachments/req-known-3/sub/a.pdf' }],
-    }))
-  })
-
-  it('attachments storagePath 檔名區段為空字串（attachments/{id}/）會被擋', async () => {
-    await assertFails(setDoc(doc(dbAs(PLANNER_SD1), 'requests', 'req-known-4'), {
-      ...base, submittedBy: PLANNER_SD1,
-      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 1024, storagePath: 'attachments/req-known-4/' }],
-    }))
-  })
-
 })
 
 describe('requests 狀態機 — designer 只能單步推進', () => {
@@ -261,6 +290,86 @@ describe('requests 狀態機 — designer 只能單步推進', () => {
     await assertFails(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'req-assigned'), {
       status: 'in_progress', startedAt: serverTimestamp(),
     }))
+  })
+})
+
+const rejectBody = (by) => ({ status: 'rejected', reviewedBy: by, reviewedAt: serverTimestamp(), rejectReason: '測試' })
+
+describe('requests — 附件完整流程：只有後端能寫附件清單', () => {
+  const fields = { urgent: false, region: 'SD1', projectName: '測試專案', docTypes: ['Banner'], dueDate: '2026-08-01', description: '' }
+  const att = (id, n, extra = {}) => ({ name: `a${n}.pdf`, url: 'https://example.com/a.pdf', size: 100, storagePath: `attachments/${id}/final/a${n}.pdf`, ...extra })
+  const mine = () => dbAs(PLANNER_SD1)
+
+  // 新流程：客戶端以空清單建立(pendingAttachments = 要上傳的數量) → 上傳 → 後端驗證並寫入附件、歸零(這裡用關閉規則的寫入模擬後端的結果，
+  // 後端本身的驗證見 functions/test/requestUploads.test.js)。之後提交人可以編輯其他欄位，但客戶端不能改附件清單。
+  async function createCompleteThenTryDirectWrites(n) {
+    const ref = await addDoc(collection(mine(), 'requests'), {
+      ...fields, attachments: [], pendingAttachments: n, submittedBy: PLANNER_SD1, submittedByName: 'Planner SD1', status: 'pending', createdAt: serverTimestamp(),
+    })
+    const atts = Array.from({ length: n }, (_, i) => att(ref.id, i))
+    // 客戶端自己完成被擋(寫附件、歸零、兩者一起)
+    if (n > 0) {
+      await assertFails(updateDoc(ref, { attachments: atts, pendingAttachments: 0 }))
+      await assertFails(updateDoc(ref, { attachments: atts }))
+      await assertFails(updateDoc(ref, { pendingAttachments: 0 }))
+    }
+    await testEnv.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), 'requests', ref.id), { attachments: atts, pendingAttachments: 0 }, { merge: true }) })
+    // 完成之後：其他欄位照常編輯(附件原樣送回也可以)，主管可以駁回；直接改附件清單(新增、移除、替換、清空)一律被擋
+    await assertSucceeds(updateDoc(ref, { ...fields, projectName: '改過', attachments: atts }))
+    if (n > 0) {
+      await assertFails(updateDoc(ref, { attachments: atts.slice(1) }))
+      await assertFails(updateDoc(ref, { attachments: [...atts.slice(1), att(ref.id, 99)] }))
+      await assertFails(updateDoc(ref, { attachments: [] }))
+    }
+    await assertFails(updateDoc(ref, { attachments: [...atts, att(ref.id, 98)] }))
+    await assertSucceeds(updateDoc(doc(dbAs(MANAGER), 'requests', ref.id), { status: 'rejected', reviewedBy: MANAGER, reviewedAt: serverTimestamp(), rejectReason: '測試' }))
+  }
+
+  for (const n of [0, 1, 3, 6, 7, 10]) {
+    it(`新建需求(宣告 ${n} 個附件)→ 後端完成 → 編輯其他欄位、審核成功；客戶端直接寫附件被擋`, async () => {
+      await createCompleteThenTryDirectWrites(n)
+    })
+  }
+
+  it('11 個附件：建立時就被擋(pendingAttachments 最多 10)', async () => {
+    await assertFails(addDoc(collection(mine(), 'requests'), {
+      ...fields, attachments: [], pendingAttachments: 11, submittedBy: PLANNER_SD1, submittedByName: 'Planner SD1', status: 'pending', createdAt: serverTimestamp(),
+    }))
+  })
+
+  // 既有 7~10 個附件的待審核需求(舊流程建立的，沒有 pendingAttachments 欄位；或新流程已歸零)：其他欄位照常編輯，附件的移除/替換/新增走 editRequest(functions/test/requestUploads.test.js)
+  for (const n of [7, 8, 9, 10]) {
+    for (const legacy of [true, false]) {
+      it(`既有 ${n} 個附件(${legacy ? '舊資料，沒有 pendingAttachments' : 'pendingAttachments 已歸零'})：改其他欄位成功；客戶端直接移除、替換、新增附件都被擋`, async () => {
+        const id = `edit-${n}-${legacy}`
+        const existing = Array.from({ length: n }, (_, i) => att(id, i, { storagePath: `attachments/${id}/a${i}.pdf` }))
+        const seed = { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', ...fields, attachments: existing }
+        if (!legacy) seed.pendingAttachments = 0
+        await seedRequest(id, seed)
+        const upd = (attachments) => updateDoc(doc(mine(), 'requests', id), { ...fields, projectName: '改過', attachments })
+        await assertSucceeds(upd(existing)) // 只改欄位，附件原樣送回
+        await assertFails(upd(existing.slice(1))) // 移除一個
+        await assertFails(upd([...existing.slice(1), att(id, 99)])) // 替換一個
+        await assertFails(upd([...existing, att(id, 99)])) // 新增一個
+      })
+    }
+  }
+
+  it('客戶端寫任何形狀的附件清單都被擋，不論內容合不合法(結構驗證已移到後端)', async () => {
+    const id = 'att-struct'
+    await seedRequest(id, { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', ...fields, attachments: [], pendingAttachments: 0 })
+    const good = { name: 'a.pdf', url: 'https://example.com/a.pdf', size: 1, storagePath: `attachments/${id}/a.pdf` }
+    for (const payload of [[good], [{ ...good, size: 'x' }], [{ ...good, storagePath: 'attachments/other/a.pdf' }], ['a.pdf'], 'not-a-list', null, [{}]]) {
+      await assertFails(updateDoc(doc(mine(), 'requests', id), { attachments: payload }))
+    }
+  })
+
+  it('擁有者與狀態：別的 planner、非 pending 的提交人、manager 都不能直接寫附件', async () => {
+    await seedRequest('att-owner', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', ...fields, attachments: [], pendingAttachments: 0 })
+    await assertFails(updateDoc(doc(dbAs(PLANNER_SD2), 'requests', 'att-owner'), { attachments: [att('att-owner', 1)] }))
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'att-owner'), { attachments: [att('att-owner', 1)] }))
+    await seedRequest('att-assigned', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'assigned', projectName: 'x', ...fields, attachments: [], pendingAttachments: 0 })
+    await assertFails(updateDoc(doc(mine(), 'requests', 'att-assigned'), { attachments: [att('att-assigned', 1)] }))
   })
 })
 
@@ -339,28 +448,31 @@ describe('requests — 提交人只能在 pending 時編輯自己的需求', () 
   })
 })
 
-describe('requests 狀態機 — manager 核准/駁回', () => {
-  it('核准（pending → assigned）帶正確欄位成功', async () => {
+describe('requests 狀態機 — 核准、事後編輯只能走 callable(reviewRequest)，客戶端直寫被擋；駁回仍在規則', () => {
+  // 核准與事後編輯要驗證每位設計師、交期、附件與並行修改，規則做不到，改由 Cloud Function(Admin SDK) 寫入。
+  // 規則不再允許客戶端直接寫這些欄位，才不會讓舊畫面或自行呼叫 SDK 繞過伺服器端驗證。
+  it('manager 直接核准（pending → assigned）被擋，即使欄位都正確', async () => {
     await seedRequest('to-approve', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
-    await assertSucceeds(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-approve'), {
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-approve'), {
       status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['Designer A'],
       reviewedBy: MANAGER, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
     }))
   })
 
-  it('核准時一併帶 ccPlanners(選填的 CC 名單)成功', async () => {
+  it('manager 直接核准並帶 ccPlanners 也被擋', async () => {
     await seedRequest('to-approve-cc', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
-    await assertSucceeds(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-approve-cc'), {
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-approve-cc'), {
       status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['Designer A'],
       reviewedBy: MANAGER, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
       ccPlanners: [PLANNER_SD1, PLANNER_SD2],
     }))
   })
 
-  it('核准卻沒有指派任何設計師 → 擋', async () => {
-    await seedRequest('to-approve2', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
-    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-approve2'), {
-      status: 'assigned', assignedDesigners: [], reviewedBy: MANAGER, reviewedAt: serverTimestamp(),
+  it('直接核准且指派的人不是設計師/不存在(偽造)也被擋(沒有任何客戶端路徑能寫入指派名單來核准)', async () => {
+    await seedRequest('to-approve-fake', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-approve-fake'), {
+      status: 'assigned', assignedDesigners: ['nobody@evil.example'], assignedDesignersNames: ['x'],
+      reviewedBy: MANAGER, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
     }))
   })
 
@@ -371,51 +483,58 @@ describe('requests 狀態機 — manager 核准/駁回', () => {
     }))
   })
 
+  it('附件還沒存完(pendingAttachments > 0)，manager 不能駁回；存完歸零後才可以', async () => {
+    await seedRequest('reject-pending-att', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [], pendingAttachments: 2 })
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'reject-pending-att'), {
+      status: 'rejected', reviewedBy: MANAGER, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
+    }))
+    await seedRequest('reject-settled-att', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [], pendingAttachments: 0 })
+    await assertSucceeds(updateDoc(doc(dbAs(MANAGER), 'requests', 'reject-settled-att'), {
+      status: 'rejected', reviewedBy: MANAGER, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
+    }))
+  })
+
+  it('異常旗標與取消中的需求：manager 與代理人都不能駁回(與核准一致，只有確實沒有該欄位的舊資料才相容)', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'settings', 'reviewDelegation'), {
+        loginEmail: DESIGNER_A, personName: 'A', startsAt: Timestamp.fromMillis(Date.now() - 3600000), expiresAt: Timestamp.fromMillis(Date.now() + 3600000),
+        grantedBy: MANAGER, grantedAt: Timestamp.now(),
+      })
+    })
+    const cases = [['odd-null', { pendingAttachments: null }], ['odd-str0', { pendingAttachments: '0' }], ['odd-neg', { pendingAttachments: -1 }], ['odd-frac', { pendingAttachments: 0.5 }],
+      ['odd-bool', { pendingAttachments: false }], ['odd-big', { pendingAttachments: 11 }], ['cancelling', { pendingAttachments: 2, cancelRequestedAt: Timestamp.now() }]]
+    for (const [id, extra] of cases) {
+      await seedRequest(id, { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [], ...extra })
+      await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', id), rejectBody(MANAGER)))
+      await assertFails(updateDoc(doc(dbAs(DESIGNER_A), 'requests', id), rejectBody(DESIGNER_A)))
+    }
+    await seedRequest('settled-zero', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [], pendingAttachments: 0 })
+    await assertSucceeds(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'settled-zero'), rejectBody(DESIGNER_A)))
+  })
+
+  it('沒有 pendingAttachments 欄位的舊需求視為附件已存好，可以駁回(相容既有資料)', async () => {
+    await seedRequest('reject-legacy', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
+    await assertSucceeds(updateDoc(doc(dbAs(MANAGER), 'requests', 'reject-legacy'), {
+      status: 'rejected', reviewedBy: MANAGER, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
+    }))
+  })
+
   it('manager 把 status 改成不存在的 enum 值 → 擋', async () => {
     await seedRequest('to-hack', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
     await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-hack'), { status: 'archived' }))
   })
 
-  it('manager 事後編輯已發稿需求的指派/交期（不改狀態）成功', async () => {
+  it('manager 直接事後編輯已發稿需求的指派/交期被擋(改走 callable reviewRequest)', async () => {
     await seedRequest('to-edit', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'assigned', projectName: 'x', assignedDesigners: [DESIGNER_A] })
-    await assertSucceeds(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-edit'), {
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-edit'), {
       assignedDesigners: [DESIGNER_A, DESIGNER_B], assignedDesignersNames: ['A', 'B'], dueDate: '2026-09-01', comment: 'hi', reviewNote: '',
     }))
   })
 
-  it('manager 事後編輯時可以調整 ccPlanners 成功', async () => {
+  it('manager 直接事後編輯 ccPlanners、或把設計師名單清空也被擋', async () => {
     await seedRequest('to-edit-cc', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'assigned', projectName: 'x', assignedDesigners: [DESIGNER_A] })
-    await assertSucceeds(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-edit-cc'), {
-      assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'], dueDate: '2026-09-01', comment: '', reviewNote: '',
-      ccPlanners: [PLANNER_SD2],
-    }))
-  })
-
-  it('manager 事後編輯時 ccPlanners 型別錯誤（不是 list）→ 擋', async () => {
-    await seedRequest('to-edit-cc-bad', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'assigned', projectName: 'x', assignedDesigners: [DESIGNER_A] })
-    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-edit-cc-bad'), {
-      assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'], dueDate: '2026-09-01', comment: '', reviewNote: '',
-      ccPlanners: 'not-a-list',
-    }))
-  })
-
-  it('核准時 ccPlanners 超過 10 筆上限 → 擋', async () => {
-    await seedRequest('to-approve-cc-too-many', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
-    const ccPlanners = Array.from({ length: 11 }, (_, i) => `planner${i}@example.com`)
-    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-approve-cc-too-many'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['Designer A'],
-      reviewedBy: MANAGER, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
-      ccPlanners,
-    }))
-  })
-
-  it('核准時 ccPlanners 元素不是字串 → 擋', async () => {
-    await seedRequest('to-approve-cc-bad-el', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
-    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-approve-cc-bad-el'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['Designer A'],
-      reviewedBy: MANAGER, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
-      ccPlanners: [12345],
-    }))
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-edit-cc'), { ccPlanners: [PLANNER_SD2] }))
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'to-edit-cc'), { assignedDesigners: [], assignedDesignersNames: [] }))
   })
 
   it('manager 可以把任何狀態的需求標記為重要（不限 assigned/in_progress/reviewing/completed）', async () => {
@@ -501,20 +620,18 @@ describe('臨時審核代理人（settings/reviewDelegation）', () => {
     }))
   })
 
-  it('沒有代理指派時，designer 不能核准/駁回', async () => {
+  it('沒有代理指派時，designer 不能駁回/駁回', async () => {
     await seedRequest('no-delegation', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
     await assertFails(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'no-delegation'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'],
-      reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
+      status: 'rejected', reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
     }))
   })
 
-  it('未過期的代理人可以核准（reviewedBy 記錄的是代理人自己的 email，留下審核紀錄）', async () => {
+  it('未過期的代理人可以駁回（reviewedBy 記錄的是代理人自己的 email，留下審核紀錄）', async () => {
     await seedDelegation(DESIGNER_A, FUTURE)
     await seedRequest('delegated-approve', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
     await assertSucceeds(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'delegated-approve'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'],
-      reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
+      status: 'rejected', reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
     }))
   })
 
@@ -530,26 +647,23 @@ describe('臨時審核代理人（settings/reviewDelegation）', () => {
     await seedDelegation(DESIGNER_A, PAST)
     await seedRequest('expired-delegation', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
     await assertFails(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'expired-delegation'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'],
-      reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
+      status: 'rejected', reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
     }))
   })
 
-  it('起始日排在未來（尚未開始）的代理指派還不能核准', async () => {
+  it('起始日排在未來（尚未開始）的代理指派還不能駁回', async () => {
     await seedDelegation(DESIGNER_A, FUTURE, FUTURE)
     await seedRequest('not-started-delegation', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
     await assertFails(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'not-started-delegation'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'],
-      reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
+      status: 'rejected', reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
     }))
   })
 
-  it('起始日已過（區間內）的代理指派可以核准', async () => {
+  it('起始日已過（區間內）的代理指派可以駁回', async () => {
     await seedDelegation(DESIGNER_A, FUTURE, PAST)
     await seedRequest('started-delegation', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
     await assertSucceeds(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'started-delegation'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'],
-      reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
+      status: 'rejected', reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
     }))
   })
 
@@ -561,8 +675,7 @@ describe('臨時審核代理人（settings/reviewDelegation）', () => {
     })
     await seedRequest('legacy-no-startsat', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
     await assertSucceeds(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'legacy-no-startsat'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'],
-      reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
+      status: 'rejected', reviewedBy: DESIGNER_A, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
     }))
   })
 
@@ -570,8 +683,7 @@ describe('臨時審核代理人（settings/reviewDelegation）', () => {
     await seedDelegation(DESIGNER_A, FUTURE)
     await seedRequest('delegated-to-a-only', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })
     await assertFails(updateDoc(doc(dbAs(DESIGNER_B), 'requests', 'delegated-to-a-only'), {
-      status: 'assigned', assignedDesigners: [DESIGNER_B], assignedDesignersNames: ['B'],
-      reviewedBy: DESIGNER_B, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-08-01',
+      status: 'rejected', reviewedBy: DESIGNER_B, reviewedAt: serverTimestamp(), rejectReason: '資訊不足',
     }))
   })
 
@@ -840,7 +952,7 @@ describe("role 'requester' — 他部門申請人", () => {
   const REQUESTER_2 = 'requester2@example.com'
   const base = {
     urgent: false, region: 'SD1', projectName: '他部門專案', docTypes: ['Banner'],
-    dueDate: '2026-08-01', description: '', attachments: [],
+    dueDate: '2026-08-01', description: '', attachments: [], pendingAttachments: 0,
     submittedByName: 'Evon', status: 'pending', createdAt: serverTimestamp(),
   }
 
@@ -930,5 +1042,65 @@ describe('isTeam() — 帳號文件缺少 role 欄位時不會誤擋', () => {
     })
     await assertSucceeds(getDoc(doc(dbAs(LEGACY), 'projects', 'seed')))
     await assertSucceeds(getDoc(doc(dbAs(LEGACY), 'settings', 'tradeshowTargets')))
+  })
+})
+
+// ── 舊版頁面(基準 215681d 的 RequestNewPage / ReviewPage)送出的寫入 payload：新規則上線後仍開著舊分頁的人會遇到的情況 ──────────
+// payload 逐字取自 215681d 的原始碼。結論：新建與核准/事後編輯被擋(必須重新整理拿到新版)，其餘舊流程不受影響。
+describe('舊版頁面(215681d)的寫入在新規則下的行為', () => {
+  const oldCreate = () => ({
+    urgent: false, region: 'SD1', projectName: '舊頁面', docTypes: ['Banner'], dueDate: '2026-12-31', description: '',
+    attachments: [], submittedBy: PLANNER_SD1, submittedByName: 'Planner SD1', status: 'pending', createdAt: serverTimestamp(),
+  })
+  const oldApprove = (by) => ({
+    status: 'assigned', assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'], ccPlanners: [],
+    reviewedBy: by, reviewedAt: serverTimestamp(), reviewNote: '', comment: '', dueDate: '2026-12-31',
+  })
+  const oldMetaEdit = { assignedDesigners: [DESIGNER_A], assignedDesignersNames: ['A'], ccPlanners: [], dueDate: '2026-12-31', comment: 'x', reviewNote: 'y' }
+
+  it('舊頁面新建需求(沒有 pendingAttachments)：被擋，而且不會留下任何文件', async () => {
+    await assertFails(addDoc(collection(dbAs(PLANNER_SD1), 'requests'), oldCreate()))
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      assert.equal((await getDocs(collection(ctx.firestore(), 'requests'))).size, 0)
+    })
+  })
+
+  it('舊頁面核准：manager 與有效代理人都被擋，需求狀態不變', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'settings', 'reviewDelegation'), {
+        loginEmail: DESIGNER_A, personName: 'A', startsAt: Timestamp.fromMillis(Date.now() - 3600000), expiresAt: Timestamp.fromMillis(Date.now() + 3600000),
+        grantedBy: MANAGER, grantedAt: Timestamp.now(),
+      })
+    })
+    await seedRequest('old-approve', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', dueDate: '2026-12-31', attachments: [], pendingAttachments: 0 })
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'old-approve'), oldApprove(MANAGER)))
+    await assertFails(updateDoc(doc(dbAs(DESIGNER_A), 'requests', 'old-approve'), oldApprove(DESIGNER_A)))
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      assert.equal((await getDoc(doc(ctx.firestore(), 'requests', 'old-approve'))).data().status, 'pending')
+    })
+  })
+
+  it('舊頁面事後編輯(設計師/交期/注意事項)：被擋', async () => {
+    await seedRequest('old-edit', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'assigned', projectName: 'x', assignedDesigners: [DESIGNER_A], dueDate: '2026-12-01' })
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'old-edit'), oldMetaEdit))
+  })
+
+  it('舊頁面仍可用的操作：駁回(附件已存好或舊資料)、提交人只改欄位；部署當下已建立的舊流程需求寫回附件被擋，舊頁面會回滾', async () => {
+    await seedRequest('old-reject', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [] })
+    await assertSucceeds(updateDoc(doc(dbAs(MANAGER), 'requests', 'old-reject'), { status: 'rejected', reviewedBy: MANAGER, reviewedAt: serverTimestamp(), rejectReason: '舊頁面駁回' }))
+    // 舊頁面在部署前已 addDoc(attachments: [])，部署後才上傳完成、寫回 { attachments: uploaded }：現在被擋(附件只能由後端寫入)。
+    // 舊頁面的回滾會刪掉自己剛上傳的檔案並刪除這筆空附件的需求(沒有鎖、沒有附件 → 規則允許提交人刪)，使用者看到「送出失敗」後重新整理再送一次
+    await seedRequest('old-inflight', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [] })
+    await assertFails(updateDoc(doc(dbAs(PLANNER_SD1), 'requests', 'old-inflight'), {
+      attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 100, storagePath: 'attachments/old-inflight/a-1.pdf' }],
+    }))
+    await assertSucceeds(deleteDoc(doc(dbAs(PLANNER_SD1), 'requests', 'old-inflight')))
+  })
+
+  it('舊頁面不認得鎖：新流程鎖住的需求，舊頁面的駁回、編輯、刪除都被擋(規則保護的是 pendingAttachments，與頁面版本無關)', async () => {
+    await seedRequest('old-locked', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x', attachments: [], pendingAttachments: 2 })
+    await assertFails(updateDoc(doc(dbAs(MANAGER), 'requests', 'old-locked'), { status: 'rejected', reviewedBy: MANAGER, reviewedAt: serverTimestamp(), rejectReason: '舊頁面駁回' }))
+    await assertFails(updateDoc(doc(dbAs(PLANNER_SD1), 'requests', 'old-locked'), { attachments: [{ name: 'a.pdf', url: 'https://example.com/a.pdf', size: 100 }] }))
+    await assertFails(deleteDoc(doc(dbAs(PLANNER_SD1), 'requests', 'old-locked')))
   })
 })

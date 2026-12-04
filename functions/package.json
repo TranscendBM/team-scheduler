@@ -8,8 +8,8 @@
   "main": "index.js",
   "scripts": {
     "lint": "node --check index.js",
-    "test": "node --test test/buildHtml.test.js test/previewFile.test.js test/notifications.test.js test/leaveReminder.test.js test/awardCeremony.test.js test/outingReminder.test.js test/overdueReminder.test.js test/tradeshowSheetSync.test.js test/avatarProxy.test.js test/pressInProgress.test.js",
-    "test:integration": "node --test --test-concurrency=1 test/renameUserLogin.test.js test/resolveActivePlannerCcEmails.test.js test/shareLink.test.js"
+    "test": "node --import ./test/setup-env.mjs --test test/bucketConfig.test.js test/buildHtml.test.js test/previewFile.test.js test/notifications.test.js test/leaveReminder.test.js test/awardCeremony.test.js test/outingReminder.test.js test/overdueReminder.test.js test/tradeshowSheetSync.test.js test/avatarProxy.test.js test/pressInProgress.test.js test/testBootstrap.test.js",
+    "test:integration": "node --import ./test/setup-env.mjs --test --test-concurrency=1 test/renameUserLogin.test.js test/resolveActivePlannerCcEmails.test.js test/shareLink.test.js test/reviewRequest.test.js test/assignmentNotice.test.js test/requestUploads.test.js test/requestUploadLifecycle.test.js"
   },
   "dependencies": {
     "firebase-admin": "^14.2.0",

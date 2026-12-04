@@ -8,7 +8,7 @@ import {
   extractDownloadToken, isValidPreviewToken,
 } from '../index.js'
 
-const BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
+const BUCKET = 'demo-team-scheduler-rules.appspot.com'
 const urlFor = (path, token = 'abc') => `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(path)}?alt=media&token=${token}`
 
 test('合法 URL + 相同 storagePath 通過', () => {
@@ -69,6 +69,14 @@ test('isAttachmentPathForRequest：只接受精確符合 attachments/{docId}/{�
   assert.equal(isAttachmentPathForRequest('attachments/docA/f.pdf', ''), false)
 })
 
+test('isAttachmentPathForRequest：後端驗證後的複本 attachments/{docId}/final/{檔名} 也接受，但綁定 docId、不能再多一層、中間必須剛好是 final', () => {
+  assert.equal(isAttachmentPathForRequest('attachments/docA/final/f.pdf', 'docA'), true)
+  assert.equal(isAttachmentPathForRequest('attachments/docB/final/f.pdf', 'docA'), false)
+  assert.equal(isAttachmentPathForRequest('attachments/docA/final/sub/f.pdf', 'docA'), false)
+  assert.equal(isAttachmentPathForRequest('attachments/docA/finalx/f.pdf', 'docA'), false)
+  assert.equal(isAttachmentPathForRequest('attachments/docA/final/bad name.pdf', 'docA'), false)
+})
+
 // previewFile 是公開 endpoint，proxy token 驗證不能用 startsWith 前綴比對 —— 那樣攻擊者只要送 1 個字元，
 // 只要那個字元剛好對就會通過，等於把安全性降到猜對 1 碼(base64url 字元集，機率遠高於猜對完整 12 碼)。
 const FULL_TOKEN = 'a1b2c3d4-e5f6-47a8-9b0c-d1e2f3a4b5c6' // 模擬 Firebase Storage 下載 token 的格式(UUID)
@@ -121,4 +129,16 @@ test('整合情境：previewFile 實際用的判斷順序 —— extractDownload
   assert.equal(isValidPreviewToken(extractDownloadToken(url), CORRECT_12), true)
   assert.equal(isValidPreviewToken(extractDownloadToken(url), FULL_TOKEN[0]), false)
   assert.equal(isValidPreviewToken(extractDownloadToken('not a url'), CORRECT_12), false)
+})
+
+test('resolveAttachmentPath：後端複本(final/，含 opId 命名)的附件可以預覽；綁定這筆需求，其他需求、多一層、storagePath 與網址不一致都拒絕', () => {
+  const BUCKET = 'demo-team-scheduler-rules.appspot.com'
+  const url = (p) => `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(p)}?alt=media&token=t`
+  const good = 'attachments/docA/final/0a1b2c3d4e5f-0-file.pdf'
+  assert.equal(resolveAttachmentPath({ url: url(good), storagePath: good }, 'docA'), good)
+  assert.equal(resolveAttachmentPath({ url: url(good), storagePath: good }, 'docB'), null)
+  const other = 'attachments/docA/final/ffffffffffff-0-file.pdf'
+  assert.equal(resolveAttachmentPath({ url: url(good), storagePath: other }, 'docA'), null) // 網址指向的複本與 storagePath 不一致
+  const deep = 'attachments/docA/final/sub/f.pdf'
+  assert.equal(resolveAttachmentPath({ url: url(deep), storagePath: deep }, 'docA'), null)
 })

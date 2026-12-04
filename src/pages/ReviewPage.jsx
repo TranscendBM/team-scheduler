@@ -4,7 +4,8 @@ import Icon from '../components/Icon'
 import { usePeopleOrder } from '../utils/usePeopleOrder'
 import { sortByNameOrder } from '../utils/peopleOrder'
 import { collection, onSnapshot, doc, updateDoc, deleteDoc, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore'
-import { db } from '../firebase'
+import { httpsCallable } from 'firebase/functions'
+import { db, functions } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
 import { statusMeta } from '../utils/requestConstants'
 import { loadItems, loadScore, loadLevel, waitingCount, STAR_WEIGHT } from '../utils/designerLoad'
@@ -13,16 +14,18 @@ import { urgentInfo } from '../utils/requestUrgency'
 import Attachments from '../components/Attachments'
 import Linkify from '../components/Linkify'
 import ShareLinkPanel from '../components/ShareLinkPanel'
+import {
+  validateReviewDraft, buildEditChanges, buildApprovePayload, applySimilarDesigners, describeReviewError, editDraft, dropConflictFields,
+  designerEligibility, attachmentsReady, attachmentLockState, delegationWindow, delegationStartDay, delegationEndDay,
+} from '../utils/requestReview'
+
+// 核准與事後編輯都走伺服器端驗證(見 functions/index.js reviewRequestCore)，Firestore 規則不再允許直接寫這些欄位
+const reviewRequestFn = httpsCallable(functions, 'reviewRequest')
 
 function fmt(ts) {
   if (!ts) return '—'
   const d = ts.toDate ? ts.toDate() : new Date(ts)
   return d.toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-}
-function fmtDate(ts) {
-  if (!ts) return '—'
-  const d = ts.toDate ? ts.toDate() : new Date(ts)
-  return d.toLocaleDateString('zh-TW')
 }
 // yyyy-mm-dd，固定用台北時區的那一天(不用 toISOString，那是 UTC，接近午夜會差一天)
 const localDateStr = taipeiDateStr
@@ -56,7 +59,7 @@ export default function ReviewPage() {
     })
     const u2 = onSnapshot(collection(db, 'users'), snap => {
       const users = snap.docs.map(d => d.data())
-      setDesigners(users.filter(u => u.role === 'designer' && u.active !== false))
+      setDesigners(users.filter(u => designerEligibility(u).ok))
       setPlanners(users.filter(u => u.role === 'planner' && u.active !== false))
     })
     return () => { u1(); u2() }
@@ -77,41 +80,50 @@ export default function ReviewPage() {
     }
   }
   const setDraft = (id, patch) => setDrafts(d => ({ ...d, [id]: { ...d[id], ...patch } }))
-  // email → 顯示名稱(存進需求,讓各頁顯示名字而非帳號)
-  const namesOf = (emails) => emails.map(e => designers.find(x => x.email === e)?.displayName || e)
+  // 使用者改審核欄位(設計師/CC/交期/備註/注意事項)：一律走這個，第一次改某個欄位時把當時的原始值固定在草稿的 orig，
+  // 之後即時更新(onSnapshot)不會改掉它，儲存時才不會把「別人剛改的值」當成自己的基準而漏掉衝突。
+  const setField = (r, patch) => setDrafts(d => ({ ...d, [r.id]: editDraft(d[r.id], r, patch) }))
+  // 設計師顯示名稱(assignedDesignersNames)由伺服器從 users 取得後寫入，前端不再自行帶入
   const plannerNamesOf = (emails) => emails.map(e => planners.find(x => x.email === e)?.displayName || e)
   function toggleDesigner(r, dEmail) {
     const cur = eff(r).designers
-    setDraft(r.id, { designers: cur.includes(dEmail) ? cur.filter(x => x !== dEmail) : [...cur, dEmail], err: '' })
+    setField(r, { designers: cur.includes(dEmail) ? cur.filter(x => x !== dEmail) : [...cur, dEmail], err: '' })
   }
   function togglePlannerCc(r, pEmail) {
     const cur = eff(r).ccPlanners
-    setDraft(r.id, { ccPlanners: cur.includes(pEmail) ? cur.filter(x => x !== pEmail) : [...cur, pEmail] })
+    setField(r, { ccPlanners: cur.includes(pEmail) ? cur.filter(x => x !== pEmail) : [...cur, pEmail] })
+  }
+
+  const activeDesignerEmails = designers.map(d => d.email)
+
+  // 呼叫伺服器端審核；失敗時把原因顯示在這張卡片上。並行修改衝突的欄位，草稿清掉、改顯示最新內容。
+  async function callReview(r, payload) {
+    setBusy(r.id)
+    try {
+      await reviewRequestFn({ requestId: r.id, ...payload })
+      setDrafts(p => ({ ...p, [r.id]: {} })) // 成功：草稿(含固定的原始值)整份清掉，下次編輯重新以最新內容為基準
+      return true
+    } catch (e) {
+      const info = describeReviewError(e)
+      // 衝突的欄位：草稿值與原始值都丟掉，畫面改顯示最新內容讓使用者重新確認；沒衝突的欄位草稿與原始值保留
+      setDrafts(p => ({ ...p, [r.id]: { ...dropConflictFields(p[r.id], info.conflictFields), err: info.message } }))
+      return false
+    } finally {
+      setBusy(null)
+    }
   }
 
   async function approve(r) {
     const d = eff(r)
-    if (d.designers.length === 0) { setDraft(r.id, { err: '請至少選一位設計師' }); return }
-    setBusy(r.id)
-    try {
-      await updateDoc(doc(db, 'requests', r.id), {
-        status: 'assigned',
-        assignedDesigners: d.designers,
-        assignedDesignersNames: namesOf(d.designers),
-        ccPlanners: d.ccPlanners,
-        reviewedBy: email,
-        reviewedAt: serverTimestamp(),
-        reviewNote: d.note.trim(),
-        comment: d.comment.trim(),
-        dueDate: d.dueDate,
-      })
-      setDraft(r.id, { err: '' })
-    } catch (e) { setDraft(r.id, { err: e.code || e.message }) }
-    setBusy(null)
+    if (!attachmentsReady(r)) { setDraft(r.id, { err: '附件還在儲存中，暫時不能核准，請稍後再試' }); return }
+    const problem = validateReviewDraft({ draft: d, activeDesigners: activeDesignerEmails, mode: 'approve', request: r })
+    if (problem) { setDraft(r.id, { err: problem }); return }
+    await callReview(r, { action: 'approve', ...buildApprovePayload(r, d, drafts[r.id]) })
   }
 
   async function reject(r) {
     const d = eff(r)
+    if (!attachmentsReady(r)) { setDraft(r.id, { err: '附件還在儲存中，暫時不能駁回，請稍後再試' }); return }
     if (!d.reason.trim()) { setDraft(r.id, { err: '請填寫駁回原因' }); return }
     setBusy(r.id)
     try {
@@ -122,22 +134,15 @@ export default function ReviewPage() {
     setBusy(null)
   }
 
-  // 已處理需求:主管變更設計師 / 交期 / 注意事項
+  // 已處理需求:主管變更設計師 / 交期 / 注意事項。只送「這次真的改了」的欄位，伺服端只寫這些欄位，
+  // 別人同時改的其他欄位不會被蓋掉；同一欄位被別人改過會被擋下並提示重新確認。
   async function saveChanges(r) {
     const d = eff(r)
-    setBusy(r.id)
-    try {
-      await updateDoc(doc(db, 'requests', r.id), {
-        assignedDesigners: d.designers,
-        assignedDesignersNames: namesOf(d.designers),
-        ccPlanners: d.ccPlanners,
-        dueDate: d.dueDate,
-        comment: d.comment.trim(),
-        reviewNote: d.note.trim(),
-      })
-      setEditing(null)
-    } catch (e) { setDraft(r.id, { err: e.code || e.message }) }
-    setBusy(null)
+    const problem = validateReviewDraft({ draft: d, activeDesigners: activeDesignerEmails, mode: 'edit', request: r })
+    if (problem) { setDraft(r.id, { err: problem }); return }
+    const { changes, base } = buildEditChanges(drafts[r.id])
+    if (Object.keys(changes).length === 0) { setEditing(null); setDrafts(p => ({ ...p, [r.id]: {} })); return }
+    if (await callReview(r, { action: 'edit', changes, base })) setEditing(null)
   }
 
   // 臨時審核代理人：指派/取消（只有 manager 看得到這組操作，firestore.rules 的 settings 寫入也鎖 manager）
@@ -146,15 +151,19 @@ export default function ReviewPage() {
     if (!delegateEmail) { setDelegateErr('請選擇代理人'); return }
     if (!delegateStartDate) { setDelegateErr('請選擇起始日'); return }
     if (!delegateEndDate) { setDelegateErr('請選擇到期日'); return }
-    if (delegateEndDate < delegateStartDate) { setDelegateErr('到期日不能早於起始日'); return }
+    const win = delegationWindow(delegateStartDate, delegateEndDate)
+    if (!win.ok) { setDelegateErr(win.error); return }
     const person = [...designers, ...planners].find(p => p.email === delegateEmail)
     setDelegateBusy(true)
     try {
       await setDoc(doc(db, 'settings', 'reviewDelegation'), {
         loginEmail: delegateEmail,
         personName: person?.displayName || delegateEmail,
-        startsAt: Timestamp.fromDate(new Date(`${delegateStartDate}T00:00:00`)),
-        expiresAt: Timestamp.fromDate(new Date(`${delegateEndDate}T23:59:59`)),
+        // 一律依台北時間：起始日 00:00(含)開始，結束日「隔天 00:00」(不含)為止(不再用瀏覽器所在時區的 23:59:59)
+        startsAt: Timestamp.fromMillis(win.startsAtMs),
+        expiresAt: Timestamp.fromMillis(win.expiresAtMs),
+        startDate: delegateStartDate,
+        endDate: delegateEndDate,
         grantedBy: email,
         grantedAt: serverTimestamp(),
       })
@@ -187,6 +196,13 @@ export default function ReviewPage() {
             </button>
           )
         })}
+        {d.designers.filter(e => !activeDesignerEmails.includes(e)).map(e => (
+          <button type="button" key={e} onClick={() => toggleDesigner(r, e)}
+            title="這個帳號已停用、不存在或不是設計師，儲存前請取消勾選"
+            className="text-xs px-2.5 py-1 rounded-lg border border-red-300 bg-red-50 text-red-600">
+            ✕ {e}（已失效，點擊移除）
+          </button>
+        ))}
         {designers.length === 0 && <span className="text-xs text-gray-500">尚無設計師,請先到使用者管理新增</span>}
       </div>
     )
@@ -226,7 +242,7 @@ export default function ReviewPage() {
       {/* 代理審核中的人看到的提示（manager 不會看到，因為 manager 本來就有完整權限） */}
       {isDelegatedReviewer && !isManager && (
         <div className="mb-5 text-sm bg-amber-50 border border-amber-200 text-amber-700 rounded-xl px-4 py-2.5">
-          你目前是臨時審核代理人（{fmtDate(reviewDelegation.startsAt)} – {fmtDate(reviewDelegation.expiresAt)}）。可以核准/駁回待審核需求，但無法編輯已審核過的需求。
+          你目前是臨時審核代理人（{delegationStartDay(reviewDelegation)} – {delegationEndDay(reviewDelegation)}）。可以核准/駁回待審核需求，但無法編輯已審核過的需求。
         </div>
       )}
 
@@ -239,8 +255,8 @@ export default function ReviewPage() {
               <span className="text-gray-600">
                 {delegationStarted ? '目前代理人：' : '已排定代理人：'}
                 <b className="text-gray-800">{reviewDelegation.personName}</b>
-                {reviewDelegation.startsAt && !delegationStarted && <>，{fmtDate(reviewDelegation.startsAt)} 開始</>}
-                ，到 {fmtDate(reviewDelegation.expiresAt)} 為止
+                {reviewDelegation.startsAt && !delegationStarted && <>，{delegationStartDay(reviewDelegation)} 開始</>}
+                ，到 {delegationEndDay(reviewDelegation)} 為止(含當天)
                 {delegationStarted ? '' : '（尚未開始）'}
               </span>
               <button onClick={revokeDelegation} disabled={delegateBusy}
@@ -339,7 +355,13 @@ export default function ReviewPage() {
                             <Icon name="idea" />近期「{similarPast.projectName || similarPast.title}」是由 <b>{similarPastDesignerNames.join('、') || '—'}</b> 負責，建議可優先指派給同樣的設計師
                           </p>
                           {similarPastDesigners.length > 0 && (
-                            <button onClick={() => setDraft(r.id, { designers: [...new Set([...d.designers, ...similarPastDesigners])] })}
+                            <button onClick={() => {
+                              const res = applySimilarDesigners(d.designers, similarPastDesigners, activeDesignerEmails)
+                              setField(r, {
+                                designers: res.designers,
+                                err: res.skipped.length > 0 ? `已略過目前不能指派的人(帳號已停用、不存在或不是設計師)：${res.skipped.join('、')}` : '',
+                              })
+                            }}
                               className="text-xs text-indigo-600 hover:underline font-medium shrink-0">套用</button>
                           )}
                         </div>
@@ -355,25 +377,28 @@ export default function ReviewPage() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <p className="text-xs font-medium text-gray-600 mb-1">交期</p>
-                          <input type="date" value={d.dueDate} onChange={e => setDraft(r.id, { dueDate: e.target.value })}
+                          <input type="date" value={d.dueDate} onChange={e => setField(r, { dueDate: e.target.value })}
                             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
                         </div>
                         <div>
                           <p className="text-xs font-medium text-gray-600 mb-1">審核備註(選填)</p>
-                          <input type="text" value={d.note} onChange={e => setDraft(r.id, { note: e.target.value })}
+                          <input type="text" value={d.note} onChange={e => setField(r, { note: e.target.value })}
                             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" placeholder="給團隊的審核說明" />
                         </div>
                       </div>
                       <div>
                         <p className="text-xs font-medium text-gray-600 mb-1">注意事項 Comment(planner / 設計師看得到)</p>
-                        <textarea rows={2} value={d.comment} onChange={e => setDraft(r.id, { comment: e.target.value })}
+                        <textarea rows={2} value={d.comment} onChange={e => setField(r, { comment: e.target.value })}
                           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" placeholder="回給 planner 或設計師的注意事項" />
                       </div>
+                      {!attachmentsReady(r) && (
+                        <p className="text-xs text-amber-600 bg-amber-50 rounded-lg px-3 py-2">{{ cancelling: '提交人取消了這次上傳，檔案清理中，這筆需求暫時不能核准或駁回。', invalid: '這筆需求的附件狀態異常，暫時不能核准或駁回，請通知工程人員。' }[attachmentLockState(r)] || '附件還在儲存中(提交人正在上傳)，儲存完成後才能核准或駁回。'}</p>
+                      )}
                       <div className="flex gap-2">
-                        <button onClick={() => approve(r)} disabled={busy === r.id}
+                        <button onClick={() => approve(r)} disabled={busy === r.id || !attachmentsReady(r)}
                           className="bg-blue-600 text-white text-sm px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50">核准並指派</button>
-                        <button onClick={() => setDraft(r.id, { rejecting: true, err: '' })}
-                          className="text-sm px-3 py-2 rounded-lg text-red-500 hover:bg-red-50">駁回</button>
+                        <button onClick={() => setDraft(r.id, { rejecting: true, err: '' })} disabled={!attachmentsReady(r)}
+                          className="text-sm px-3 py-2 rounded-lg text-red-500 hover:bg-red-50 disabled:opacity-50">駁回</button>
                       </div>
                     </>
                   ) : (
@@ -381,7 +406,7 @@ export default function ReviewPage() {
                       <input type="text" placeholder="駁回原因" value={d.reason}
                         onChange={e => setDraft(r.id, { reason: e.target.value })}
                         className="border border-gray-300 rounded-lg px-3 py-2 text-sm flex-1 min-w-[200px]" />
-                      <button onClick={() => reject(r)} disabled={busy === r.id}
+                      <button onClick={() => reject(r)} disabled={busy === r.id || !attachmentsReady(r)}
                         className="bg-red-600 text-white text-sm px-4 py-2 rounded-lg hover:bg-red-700 disabled:opacity-50">確認駁回</button>
                       <button onClick={() => setDraft(r.id, { rejecting: false, err: '' })}
                         className="text-sm px-3 py-2 rounded-lg text-gray-500 hover:bg-gray-100">取消</button>
@@ -425,13 +450,13 @@ export default function ReviewPage() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <p className="text-xs font-medium text-gray-600 mb-1">交期</p>
-                          <input type="date" value={d.dueDate} onChange={e => setDraft(r.id, { dueDate: e.target.value })}
+                          <input type="date" value={d.dueDate} onChange={e => setField(r, { dueDate: e.target.value })}
                             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
                         </div>
                       </div>
                       <div>
                         <p className="text-xs font-medium text-gray-600 mb-1">注意事項 Comment</p>
-                        <textarea rows={2} value={d.comment} onChange={e => setDraft(r.id, { comment: e.target.value })}
+                        <textarea rows={2} value={d.comment} onChange={e => setField(r, { comment: e.target.value })}
                           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />
                       </div>
                       <div className="flex gap-2">

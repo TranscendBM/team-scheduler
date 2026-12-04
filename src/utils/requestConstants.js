@@ -40,6 +40,9 @@ export const DOC_TYPES = ['DM', 'Poster', 'Display Board', 'BTO', '其他印刷�
 
 // 附件上限
 export const MAX_ATTACHMENT_MB = 10
+// 單一需求的附件數量上限，與 firestore.rules 的 isValidAttachments / pendingAttachments 上限(10)一致；
+// UI 先擋住，免得使用者傳完檔案才被規則拒絕。
+export const MAX_ATTACHMENT_COUNT = 10
 
 // 設計師工作列表的「進行中」狀態（§2.5）
 export const ACTIVE_STATUSES = ['assigned', 'in_progress', 'reviewing']

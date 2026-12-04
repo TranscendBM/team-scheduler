@@ -8,11 +8,23 @@ import { initializeApp } from 'firebase-admin/app'
 import { getFirestore, FieldValue } from 'firebase-admin/firestore'
 import { getStorage } from 'firebase-admin/storage'
 import { createMailer } from './mailer.cjs'
+import { resolveStorageConfig, verifiedBucketGetter } from './bucketConfig.js'
+import { safeAttachmentUrl, parseAttachmentStoragePath, isAttachmentPathForRequest, resolveAttachmentPath, safeAttachmentUrlForRequest } from './attachmentPaths.js'
+import { completeRequestAttachmentsCore, cancelRequestUploadCore, editRequestCore, confirmRequestSubmissionCore, createStorageAdapter, purgeDeletedRequestFiles, purgeCompletedRequestFiles, settlePurgedAttachments } from './requestUploads.js'
+import {
+  isValidDateString, normalizeDesignerList, normalizeCcList, designerEligibility,
+  attachmentsReady, isDelegatedAt, findConflicts, MAX_TEXT_LENGTH,
+} from './requestReview.js'
 
-const STORAGE_BUCKET = 'team-scheduler-dc7ce.firebasestorage.app'
-initializeApp({ storageBucket: STORAGE_BUCKET })
+// Storage bucket 只由「執行中的專案 ID ↔ 已核准 bucket」(bucketConfig.js)決定：核對不過(取不到專案、不在核准表、Emulator/隔離專案誤配正式 bucket…)
+// 不會讓函式載入失敗(其他不碰 Storage 的函式照常)，但**所有 Storage 操作在碰到 Storage 之前就丟 StorageConfigError**，不退回正式 bucket。
+let storageConfig
+let storageConfigError = null
+try { storageConfig = resolveStorageConfig() } catch (e) { storageConfigError = e; logger.error('Storage 設定核對失敗，所有 Storage 操作都會被拒絕', { reason: e.reason, message: e.message }) }
+initializeApp(storageConfig ? { storageBucket: storageConfig.bucket } : {})
 const db = getFirestore()
-const bucket = () => getStorage().bucket()
+// 每次取 bucket 都先重新核對設定，再核對實際開啟的 bucket 名稱(轉接器、預覽、清理都走這個)
+const bucket = verifiedBucketGetter(() => { if (storageConfigError) throw storageConfigError; return resolveStorageConfig() }, () => getStorage().bucket())
 
 // 組出寄信用的 CC 名單：去重、拿掉空值、拿掉已經在收件人(to)裡的信箱(不必重複收兩次)。
 // extraGroups 可以傳多組陣列(例如 [提交人], 主管清單, 主管另外勾選的 CC planner)，這裡統一攤平處理。
@@ -47,79 +59,8 @@ export function linkifyHtml(text) {
     .join('')
 }
 
-// 共用的附件網址解析/驗證 —— 只有「https、host 是 Firebase Storage、bucket 是本專案、
-// 路徑在 attachments/ 底下」的網址才算合法，其餘一律當作無效(null)。
-// 這樣可以擋掉 javascript:、data:、或指向別的 bucket/路徑的偽造網址。
-// 回傳 { path, url } 或 null；path 是解碼過的 Storage 路徑，url 是正規化過的網址字串。
-// 不對外 export，外面一律透過下面兩個小函式取用，永遠不會有人對 malformed URL 直接 .match(...)[1] 而炸掉。
-function parseAttachmentUrl(rawUrl) {
-  let u
-  try {
-    u = new URL(String(rawUrl))
-  } catch {
-    return null
-  }
-  if (u.protocol !== 'https:') return null
-  if (u.hostname !== 'firebasestorage.googleapis.com') return null
-  const m = u.pathname.match(/^\/v0\/b\/([^/]+)\/o\/([^/]+)$/)
-  if (!m) return null
-  const [, bkt, encodedPath] = m
-  if (bkt !== STORAGE_BUCKET) return null
-  let path
-  try { path = decodeURIComponent(encodedPath) } catch { return null }
-  if (!path.startsWith('attachments/')) return null
-  return { path, url: u.toString() }
-}
-
-// 郵件內容組 <a href> 用：合法就回傳正規化過的網址字串，不合法回傳 null(不產生連結)。
-// 注意：這裡只驗證「網址本身合不合法」(https/host/bucket/attachments 前綴)，不驗證
-// 這個附件是否屬於目前這封信要通知的 requestId —— 要連 requestId 一起驗證，
-// 請用下面的 safeAttachmentUrlForRequest()。
-export function safeAttachmentUrl(rawUrl) {
-  const parsed = parseAttachmentUrl(rawUrl)
-  return parsed ? parsed.url : null
-}
-
-// previewFile 用：合法就回傳解碼過的 Storage 路徑字串，不合法回傳 null
-export function parseAttachmentStoragePath(rawUrl) {
-  const parsed = parseAttachmentUrl(rawUrl)
-  return parsed ? parsed.path : null
-}
-
-// 路徑是否精確符合「這個 request 的附件」該有的格式：attachments/{docId}/{安全檔名}。
-// 刻意不用 startsWith('attachments/')：那樣會漏放「attachments/別的docId/檔名」這種指向別筆需求附件的路徑。
-export function isAttachmentPathForRequest(path, docId) {
-  if (!path || !docId) return false
-  const parts = path.split('/')
-  return parts.length === 3 && parts[0] === 'attachments' && parts[1] === docId && /^[A-Za-z0-9._-]{1,200}$/.test(parts[2])
-}
-
-// previewFile 的核心授權判斷，抽成純函式方便測試：回傳這個附件實際可以讀的 Storage 路徑，
-// 或 null(代表應該回 403、不得讀 bucket)。規則：
-// 1) a.url 一定要先通過 parseAttachmentStoragePath 驗證(https/host/bucket/attachments 前綴)。
-// 2) 如果 a.storagePath 存在，必須跟「從已驗證 URL 解出的路徑」完全相等 —— 不相等就是可疑
-//    (合法 token 的 URL 搭配指向別的物件的 storagePath)，一律拒絕，不是「挑一個信任」。
-// 3) 不管走哪條路徑，最終路徑都必須精確符合 attachments/{docId}/{檔名}，其中 docId 是「這次要讀的 request」，
-//    擋掉 storagePath 或 url 指向別筆需求附件的情況。
-export function resolveAttachmentPath(attachment, docId) {
-  const urlPath = parseAttachmentStoragePath(attachment?.url)
-  if (!urlPath) return null
-  if (attachment.storagePath !== undefined && attachment.storagePath !== urlPath) return null
-  const path = attachment.storagePath !== undefined ? attachment.storagePath : urlPath
-  if (!isAttachmentPathForRequest(path, docId)) return null
-  return path
-}
-
-// 通知信附件連結用：跟 previewFile 用同一套 resolveAttachmentPath 驗證(https/host/bucket/
-// attachments 前綴、storagePath 若存在必須跟 url 解出的路徑完全一致、路徑精確符合
-// attachments/{requestId}/{檔名))，只是這裡回傳的是正規化過的網址字串(給 <a href> 用)，
-// 不是 Storage 路徑。刻意不直接呼叫 safeAttachmentUrl(a.url) —— 那個只驗證網址本身合不合法，
-// 不驗證是否屬於「這封信要通知的 requestId」，會讓使用者把別筆需求的附件網址塞進這筆需求的
-// attachments 欄位(或單純沿用到別筆需求)時，也產生看起來合法的連結。
-export function safeAttachmentUrlForRequest(attachment, requestId) {
-  const path = resolveAttachmentPath(attachment, requestId)
-  return path ? safeAttachmentUrl(attachment?.url) : null
-}
+// 共用的附件網址解析/驗證(previewFile、通知信、結案清理共用)已搬到 attachmentPaths.js(沒有任何 firebase 依賴，避免模組循環)；這裡原樣 re-export，行為不變。
+export { safeAttachmentUrl, parseAttachmentStoragePath, isAttachmentPathForRequest, resolveAttachmentPath, safeAttachmentUrlForRequest }
 
 // previewFile 的 proxy 路徑帶的是「完整 download token 的前 12 碼」(見 src/components/Attachments.jsx
 // 的 token.slice(0, 12))，不是完整 token —— 完整 token 不會出現在網址上，是要讓 Office 線上檢視器
@@ -197,6 +138,40 @@ export async function resolveActivePlannerCcEmails(ccPlanners) {
     }
   }))
   return resolved.filter(Boolean)
+}
+
+// 指派設計師的專用安全解析(寄通知信之前再驗證一次，不能只信任需求文件裡存的 email)：
+// 只有「users 文件存在、role === 'designer'、active !== false」的帳號才會成為收件人。
+// 跟 resolveNotifyEmail 不同，這裡「查不到、停用、角色不符、格式異常、查詢失敗」一律排除，
+// 絕不退回使用原始字串(否則任何能寫入指派名單的人，都能讓需求內容寄給任意外部信箱)。
+// 收件地址：公司通知信箱(notifyEmail，格式合法才用)，否則用 users 文件的登入 email(文件 id，已確認存在)。
+// → { recipients: [{ login, address }], rejected: [{ email, reason }] }
+export async function resolveActiveDesignerRecipients(designers, firestoreDb = db) {
+  const rejected = []
+  if (!Array.isArray(designers)) {
+    return { recipients: [], rejected: [{ email: null, reason: '指派名單格式異常' }] }
+  }
+  const recipients = []
+  const seen = new Set()
+  for (const raw of designers) {
+    if (typeof raw !== 'string' || raw.trim() === '') { rejected.push({ email: raw ?? null, reason: '資料格式異常' }); continue }
+    const login = raw.trim().toLowerCase()
+    if (seen.has(login)) continue
+    seen.add(login)
+    try {
+      const snap = await firestoreDb.collection('users').doc(login).get()
+      const data = snap.exists ? snap.data() : null
+      const eligible = designerEligibility(data)
+      if (!eligible.ok) { rejected.push({ email: login, reason: eligible.reason }); continue }
+      const notify = typeof data.notifyEmail === 'string' ? data.notifyEmail.trim() : ''
+      const address = EMAIL_RE.test(notify) ? notify : (EMAIL_RE.test(login) ? login : '')
+      if (!address) { rejected.push({ email: login, reason: '沒有有效的通知信箱' }); continue }
+      recipients.push({ login, address })
+    } catch (e) {
+      rejected.push({ email: login, reason: `查詢失敗：${e.message}` })
+    }
+  }
+  return { recipients, rejected }
 }
 
 // 所有「主管」的通知信箱（動態抓 users collection，不寫死）
@@ -529,6 +504,174 @@ export const getSharedRequest = onCall({ region: 'asia-east1' }, async (request)
   return getSharedRequestCore(db, callerEmail, request.data)
 })
 
+// ── 需求審核(核准發稿 / 事後編輯)：伺服器端驗證 ────────────────────────────────────────
+// 為什麼不放在 Firestore Rules：每位設計師都要各查一次 users 文件(存在、啟用中、角色是設計師)，
+// 規則的文件讀取次數與運算式預算(見 firestore.rules isValidAttachment 的說明)撐不住，所以核准與
+// 事後編輯都改走這支 callable(Admin SDK)，Rules 那邊已經把這兩條客戶端直寫路徑封住。
+// 駁回仍在 Rules(不需要查人，只需要「附件都存好了」與審核權限)。
+//
+//   action: 'approve'  待審核 → 已發稿。主管，或「代理有效期間內」的代理人(以伺服器時間判定)。
+//   action: 'edit'     已發稿後調整指派/交期/備註。只有主管。只寫入這次變更的欄位，
+//                      並用 base(使用者編輯當下看到的舊值)偵測同一欄位的並行修改。
+const REVIEW_EDIT_FIELDS = ['assignedDesigners', 'ccPlanners', 'dueDate', 'comment', 'reviewNote']
+const EDITABLE_STATUSES = ['assigned', 'in_progress', 'reviewing', 'completed']
+
+function textField(v, label) {
+  if (v === undefined || v === null) return ''
+  if (typeof v !== 'string') throw new HttpsError('invalid-argument', `${label}格式不正確`)
+  if (v.length > MAX_TEXT_LENGTH) throw new HttpsError('invalid-argument', `${label}太長(上限 ${MAX_TEXT_LENGTH} 字)`)
+  return v.trim()
+}
+
+// nowMs：數字(測試固定時間)或函式；預設每次交易嘗試都重新取伺服器現在時間，交易重試時授權會以新的時間重新判斷。
+// hooks 只給測試用：onAttempt(n) 在每次嘗試開始、讀資料之前；afterReads(n) 在讀完、寫入之前(可丟錯模擬交易重試)。
+export async function reviewRequestCore(firestoreDb, callerEmail, data, { nowMs, hooks } = {}) {
+  if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
+  const action = data?.action
+  if (action !== 'approve' && action !== 'edit') throw new HttpsError('invalid-argument', '不支援的操作')
+  const requestId = String(data?.requestId || '').trim()
+  if (!requestId) throw new HttpsError('invalid-argument', '缺少 requestId')
+  const changes = data?.changes && typeof data.changes === 'object' && !Array.isArray(data.changes) ? data.changes : {}
+  const base = data?.base && typeof data.base === 'object' && !Array.isArray(data.base) ? data.base : {}
+  const unknownKeys = Object.keys(changes).filter((k) => !REVIEW_EDIT_FIELDS.includes(k))
+  if (unknownKeys.length > 0) throw new HttpsError('invalid-argument', `不允許的欄位：${unknownKeys.join('、')}`)
+
+
+  // 欄位格式(在讀資料庫之前先擋掉明顯錯誤)
+  if (action === 'approve') {
+    if (!('assignedDesigners' in changes)) throw new HttpsError('invalid-argument', '請至少選一位設計師')
+    if (!('dueDate' in changes)) throw new HttpsError('invalid-argument', '請選擇交期')
+  } else if (Object.keys(changes).length === 0) {
+    throw new HttpsError('invalid-argument', '沒有任何變更')
+  }
+  if ('dueDate' in changes && !isValidDateString(changes.dueDate)) {
+    throw new HttpsError('invalid-argument', '交期必須是有效的日期(YYYY-MM-DD)')
+  }
+  let designerList = null
+  if ('assignedDesigners' in changes) {
+    const n = normalizeDesignerList(changes.assignedDesigners)
+    if (!n.ok) throw new HttpsError('invalid-argument', n.error)
+    designerList = n.emails
+  }
+  let ccList = null
+  if ('ccPlanners' in changes) {
+    const n = normalizeCcList(changes.ccPlanners)
+    if (!n.ok) throw new HttpsError('invalid-argument', n.error)
+    ccList = n.emails
+  }
+  const comment = 'comment' in changes ? textField(changes.comment, '注意事項') : undefined
+  const reviewNote = 'reviewNote' in changes ? textField(changes.reviewNote, '審核備註') : undefined
+  if (action === 'edit') {
+    const missingBase = Object.keys(changes).filter((k) => !(k in base))
+    if (missingBase.length > 0) throw new HttpsError('invalid-argument', `缺少原始值，無法比對並行修改：${missingBase.join('、')}`)
+  }
+
+  const reqRef = firestoreDb.collection('requests').doc(requestId)
+  let attempt = 0
+  return firestoreDb.runTransaction(async (tx) => {
+    attempt += 1
+    await hooks?.onAttempt?.(attempt)
+    const now = typeof nowMs === 'function' ? nowMs(attempt) : (nowMs ?? Date.now())
+
+    // 身分與代理設定跟需求在同一個交易裡讀：交易寫入需求時，帳號與代理一定是同一份快照，不會「授權時有效、寫入時已被撤銷」。
+    // 交易重試時整段重跑，用新的時間重新判斷。帳號存在且啟用；approve 可以是主管或有效期間內的代理人，edit 只有主管
+    const callerSnap = await tx.get(firestoreDb.collection('users').doc(callerEmail))
+    if (!callerSnap.exists || callerSnap.data().active === false) throw new HttpsError('permission-denied', '帳號不在白名單或已停用')
+    let allowed = callerSnap.data().role === 'manager'
+    if (!allowed && action === 'approve') {
+      const delegation = await tx.get(firestoreDb.collection('settings').doc('reviewDelegation'))
+      allowed = delegation.exists && isDelegatedAt(delegation.data(), callerEmail, now)
+    }
+    if (!allowed) {
+      throw new HttpsError('permission-denied', action === 'edit' ? '只有主管可以編輯已審核的需求' : '沒有審核權限(代理尚未開始或已到期)')
+    }
+
+    const snap = await tx.get(reqRef)
+    if (!snap.exists) throw new HttpsError('not-found', '找不到這筆需求')
+    const cur = snap.data()
+
+    if (action === 'approve') {
+      if (cur.status !== 'pending') throw new HttpsError('failed-precondition', '這筆需求已經不是待審核狀態，請重新整理')
+      if (!attachmentsReady(cur)) {
+        throw new HttpsError('failed-precondition', '附件還沒有全部儲存完成，暫時不能審核', { code: 'attachments-pending' })
+      }
+    } else if (!EDITABLE_STATUSES.includes(cur.status)) {
+      throw new HttpsError('failed-precondition', '這筆需求目前的狀態不能編輯')
+    }
+
+    // 並行修改：只比對「這次要改的欄位」，別人改的其他欄位不受影響
+    const checkFields = action === 'edit' ? Object.keys(changes) : (('dueDate' in base) ? ['dueDate'] : [])
+    const conflicts = findConflicts(cur, base, checkFields)
+    if (conflicts.length > 0) {
+      const current = {}
+      for (const f of conflicts) current[f] = cur[f] ?? null
+      throw new HttpsError('aborted', '這些欄位剛剛被別人修改過，請重新確認後再儲存', { code: 'conflict', fields: conflicts, current })
+    }
+
+    const patch = {}
+    if (designerList) {
+      const userSnaps = await Promise.all(designerList.map((e) => tx.get(firestoreDb.collection('users').doc(e))))
+      const invalid = []
+      const names = []
+      userSnaps.forEach((u, i) => {
+        const data = u.exists ? u.data() : null
+        const el = designerEligibility(data)
+        if (!el.ok) invalid.push({ email: designerList[i], reason: el.reason })
+        else names.push((typeof data.displayName === 'string' && data.displayName.trim()) || designerList[i])
+      })
+      if (invalid.length > 0) {
+        throw new HttpsError('failed-precondition', `這些人目前不能被指派：${invalid.map((x) => `${x.email}(${x.reason})`).join('、')}`, { code: 'invalid-designers', invalid })
+      }
+      patch.assignedDesigners = designerList
+      patch.assignedDesignersNames = names
+    }
+    await hooks?.afterReads?.(attempt)
+    if (ccList) patch.ccPlanners = ccList
+    if ('dueDate' in changes) patch.dueDate = changes.dueDate
+    if (comment !== undefined) patch.comment = comment
+    if (reviewNote !== undefined) patch.reviewNote = reviewNote
+    if (action === 'approve') {
+      Object.assign(patch, {
+        status: 'assigned',
+        ccPlanners: ccList ?? [],
+        comment: comment ?? '',
+        reviewNote: reviewNote ?? '',
+        reviewedBy: callerEmail,
+        reviewedAt: FieldValue.serverTimestamp(),
+      })
+    }
+    tx.update(reqRef, patch)
+    return { ok: true, status: action === 'approve' ? 'assigned' : cur.status, changed: Object.keys(patch) }
+  })
+}
+
+export const reviewRequest = onCall({ region: 'asia-east1' }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return reviewRequestCore(db, callerEmail, request.data)
+})
+
+// ── 新需求的附件：完成回填 / 取消上傳(可信後端，見 requestUploads.js) ─────────────────────────
+// 客戶端不能自己把 pendingAttachments 歸零(Firestore 規則不允許)，也不再自己刪檔案或刪未完成的需求。
+const uploadStorage = createStorageAdapter(bucket)
+export const completeRequestAttachments = onCall({ region: 'asia-east1', timeoutSeconds: 120 }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return completeRequestAttachmentsCore(db, uploadStorage, callerEmail, request.data)
+})
+export const cancelRequestUpload = onCall({ region: 'asia-east1', timeoutSeconds: 120 }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return cancelRequestUploadCore(db, uploadStorage, callerEmail, request.data)
+})
+// 編輯待審核需求：欄位與附件(新增、移除、替換)在同一個交易裡寫入；客戶端不能直接寫 attachments(見 firestore.rules)
+export const editRequest = onCall({ region: 'asia-east1', timeoutSeconds: 120 }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return editRequestCore(db, uploadStorage, callerEmail, request.data)
+})
+// 完成的回應遺失後的安全重試：確認「這次提交」是否真的由後端完成(只有提交人、附件路徑完全吻合時才回報完成)
+export const confirmRequestSubmission = onCall({ region: 'asia-east1' }, async (request) => {
+  const callerEmail = (request.auth?.token?.email || '').trim().toLowerCase()
+  return confirmRequestSubmissionCore(db, callerEmail, request.data)
+})
+
 // ── 新聞稿(ts-press 是另一個 Firebase 專案)：進行中的新聞稿 ──────────────────────
 // 由這支 Function 帶共用金鑰(PRESS_API_KEY)去讀 ts-press 的唯讀介面 pressInProgress，
 // 瀏覽器不直接碰那支介面、金鑰也不會進前端。介面只回標題/類別/計畫發送日/負責人，
@@ -668,6 +811,38 @@ export function buildHtml(r, requestId) {
   </div>`
 }
 
+// 指派/異動通知的共用寄信核心。收件人一律先經 resolveActiveDesignerRecipients 再驗證(帳號存在、啟用中、
+// 角色是設計師)；沒有任何有效收件人就記錄可追查的錯誤並停止，不退回使用需求文件裡的原始地址。
+// 公司通知信箱與 CC(提交人 + 主管 + 勾選的 planner)的行為維持原樣。
+// firestoreDb / mailerFactory 可注入，方便測試時用 mock 寄信。
+export async function sendAssignmentNotice({
+  kind, requestId, after, subject, designers = after.assignedDesigners, changeLabels,
+  firestoreDb = db, mailerFactory = getMailer,
+}) {
+  const { recipients, rejected } = await resolveActiveDesignerRecipients(designers, firestoreDb)
+  if (rejected.length > 0) logger.warn('指派通知：部分設計師不是有效收件人，已略過', { kind, requestId, rejected })
+  if (recipients.length === 0) {
+    logger.error('指派通知停止：沒有有效的設計師收件人', { kind, requestId, assignedDesigners: designers ?? null, rejected })
+    return { sent: false, rejected }
+  }
+  const toEmails = recipients.map((r) => r.address)
+  const submitterEmail = await resolveNotifyEmail(after.submittedBy)
+  const managers = await getManagerEmails()
+  const ccPlanners = await resolveActivePlannerCcEmails(after.ccPlanners)
+  const cc = buildCcList(toEmails, [submitterEmail], managers, ccPlanners)
+  const mailer = mailerFactory()
+  try {
+    await mailer.send({ to: toEmails, cc, subject, html: buildHtml(after, requestId) })
+    logger.info(kind === 'assign' ? '已寄信' : '已寄異動通知', { to: toEmails, cc, changeLabels })
+    return { sent: true, to: toEmails, cc, rejected }
+  } catch (e) {
+    logger.error(kind === 'assign' ? '寄信失敗' : '異動通知寄信失敗', e)
+    throw e
+  } finally {
+    await mailer.close()
+  }
+}
+
 // status 由 pending → assigned 時，寄信通知指派的設計師（CC 提交人 + 主管 + 主管核准時另外勾選的 planner）
 export const notifyOnAssign = onDocumentUpdated(
   { document: 'requests/{id}', region: 'asia-east1', secrets: [SMTP_PASS] },
@@ -676,30 +851,12 @@ export const notifyOnAssign = onDocumentUpdated(
     const after = event.data?.after?.data()
     if (!before || !after) return
     if (!(before.status === 'pending' && after.status === 'assigned')) return
-    const designers = after.assignedDesigners || []
-    if (designers.length === 0) { logger.warn('無 assignedDesigners，略過'); return }
-
-    const mailer = getMailer()
-    // 收件人 / CC 都改用「公司通知信箱」（查不到才退回登入 email）
-    const toEmails = await Promise.all(designers.map(resolveNotifyEmail))
-    const submitterEmail = await resolveNotifyEmail(after.submittedBy)
-    const managers = await getManagerEmails()
-    const ccPlanners = await resolveActivePlannerCcEmails(after.ccPlanners)
-    const cc = buildCcList(toEmails, [submitterEmail], managers, ccPlanners)
-    try {
-      await mailer.send({
-        to: toEmails,
-        cc,
-        subject: `[設計需求] ${after.projectName || '新任務'}${after.urgent ? '（🔥急件）' : ''}`,
-        html: buildHtml(after, event.params.id),
-      })
-      logger.info('已寄信', { to: toEmails, cc })
-    } catch (e) {
-      logger.error('寄信失敗', e)
-      throw e
-    } finally {
-      await mailer.close()
-    }
+    await sendAssignmentNotice({
+      kind: 'assign',
+      requestId: event.params.id,
+      after,
+      subject: `[設計需求] ${after.projectName || '新任務'}${after.urgent ? '（🔥急件）' : ''}`,
+    })
   }
 )
 
@@ -735,26 +892,14 @@ export const notifyOnReassign = onDocumentUpdated(
     const notification = computeReassignNotification(before, after)
     if (!notification) return
 
-    const toEmails = await Promise.all(notification.notifyEmails.map(resolveNotifyEmail))
-    const submitterEmail = await resolveNotifyEmail(after.submittedBy)
-    const managers = await getManagerEmails()
-    const ccPlanners = await resolveActivePlannerCcEmails(after.ccPlanners)
-    const cc = buildCcList(toEmails, [submitterEmail], managers, ccPlanners)
-    const mailer = getMailer()
-    try {
-      await mailer.send({
-        to: toEmails,
-        cc,
-        subject: `[設計需求] ${after.projectName || '任務'}${after.urgent ? '（🔥急件）' : ''}（${notification.changeLabels.join('、')}）`,
-        html: buildHtml(after, event.params.id),
-      })
-      logger.info('已寄異動通知', { to: toEmails, cc, changeLabels: notification.changeLabels })
-    } catch (e) {
-      logger.error('異動通知寄信失敗', e)
-      throw e
-    } finally {
-      await mailer.close()
-    }
+    await sendAssignmentNotice({
+      kind: 'reassign',
+      requestId: event.params.id,
+      after,
+      designers: notification.notifyEmails,
+      subject: `[設計需求] ${after.projectName || '任務'}${after.urgent ? '（🔥急件）' : ''}（${notification.changeLabels.join('、')}）`,
+      changeLabels: notification.changeLabels,
+    })
   }
 )
 
@@ -806,42 +951,62 @@ export const notifyOnReject = onDocumentUpdated(
   }
 )
 
-// 需求文件被刪除時,同步刪除該需求的所有附件檔案
+// 需求文件被刪除時，清理該需求的附件檔案。**不再用整個 attachments/{id}/ 前綴刪除**：那會連「複製被拒、結果不明、沒有可信版本」而被保留、
+// 等人工確認的 final/ 複本一起刪掉。改走 requestUploads.js 的 purgeDeletedRequestFiles(共用核心，測試直接呼叫這個 handler)：
+//   - 第一層的暫存原檔、舊需求的附件(客戶端能寫的位置)：照路徑刪；
+//   - final/ 的複本：只刪「刪除前的文件快照(event.data)裡有可信 generation」的(附件的 generation，或 auto 待清理記錄)，帶 generation 前置條件；
+//     沒有可信版本、版本已被換掉、manual 記錄、路徑不認得的一律保留並寫 log(文件已經不在，沒有地方可以記錄)。
+// 可重跑：物件已不在視為完成；event.data 讀不到時只清第一層。
+export async function handleCleanupOnDelete(event, { storage = uploadStorage } = {}) {
+  const id = event.params.id
+  try {
+    const data = typeof event.data?.data === 'function' ? event.data.data() : null
+    const res = await purgeDeletedRequestFiles(storage, id, data)
+    if (res.failed.length > 0) logger.error('刪除附件失敗(暫時性，物件仍在)', { id, paths: res.failed })
+    // 結構化日誌：只有需求 ID、保留的物件路徑與原因(不記錄下載 token 或完整下載 URL，也不記錄附件紀錄)；文件已刪除，不重建它來存記錄
+    if (res.kept.length > 0) logger.warn('附件資料夾裡有受保護、沒有刪除的物件，需人工確認(沒有可信的 generation、版本已被換掉，或牽涉待人工確認的附件)', { id, unresolvedAttachments: res.unresolvedAttachments, kept: res.kept.map((k) => ({ path: k.path, reason: k.reason })) })
+    logger.info('已清理附件資料夾(只刪有明確依據的物件)', { id, deleted: res.deleted.length, kept: res.kept.length, failed: res.failed.length })
+    return res
+  } catch (e) {
+    logger.error('刪除附件失敗', { id, e: e.message })
+    return null
+  }
+}
 export const cleanupOnDelete = onDocumentDeleted(
   { document: 'requests/{id}', region: 'asia-east1' },
-  async (event) => {
-    const id = event.params.id
-    try {
-      await bucket().deleteFiles({ prefix: `attachments/${id}/` })
-      logger.info('已刪除附件資料夾', { id })
-    } catch (e) {
-      logger.error('刪除附件失敗', { id, e: e.message })
-    }
-  }
+  (event) => handleCleanupOnDelete(event)
 )
 
-// 每天 03:00(台灣時間)清理「結案超過 30 天」的需求附件(需求紀錄保留,只刪檔案)
+// 每天 03:00(台灣時間)清理「結案超過 30 天」的需求附件(需求紀錄保留,只刪檔案)。同樣不用前綴刪除(purgeCompletedRequestFiles)：
+// 只刪有可信 generation 的 final/ 複本與第一層檔案；有暫時性失敗、或已發布的複本版本對不上而保留時，不清空 attachments(唯一的指標不能消失)。
+export async function runCleanupOldAttachments({ firestoreDb = db, storage = uploadStorage, now = Date.now() } = {}) {
+  const cutoff = new Date(now - 30 * 24 * 60 * 60 * 1000)
+  const snap = await firestoreDb.collection('requests').where('completedAt', '<=', cutoff).get()
+  let cleaned = 0
+  for (const d of snap.docs) {
+    const x = d.data()
+    if (x.status !== 'completed') continue
+    if (!x.attachments || x.attachments.length === 0) continue
+    try {
+      const r = await purgeCompletedRequestFiles(firestoreDb, storage, d.id, x)
+      // 只移除「已確認刪除或確認不存在、且目前紀錄仍和清理用快照一致」的附件紀錄(交易合併回目前清單)；其餘保留原紀錄與連結，全部處理完才標記已清理
+      const out = await settlePurgedAttachments(firestoreDb, d.id, r.settled, r.unresolved)
+      if (!out.purged) {
+        logger.warn('結案附件只清理了一部分(或清單在清理期間被並行改動)，保留其餘附件紀錄，需人工確認或下次重試', { id: d.id, removedRecords: out.removed, remaining: out.remaining, unresolvedAttachmentPaths: out.unresolved, failed: r.failed, kept: r.kept })
+        continue
+      }
+      cleaned++
+      logger.info('已清理結案附件', { id: d.id, projectName: x.projectName, kept: r.kept.length })
+    } catch (e) {
+      logger.error('清理附件失敗', { id: d.id, e: e.message })
+    }
+  }
+  logger.info(`附件清理完成:${cleaned} 筆`)
+  return { cleaned }
+}
 export const cleanupOldAttachments = onSchedule(
   { schedule: '0 3 * * *', timeZone: 'Asia/Taipei', region: 'asia-east1' },
-  async () => {
-    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-    const snap = await db.collection('requests').where('completedAt', '<=', cutoff).get()
-    let cleaned = 0
-    for (const d of snap.docs) {
-      const x = d.data()
-      if (x.status !== 'completed') continue
-      if (!x.attachments || x.attachments.length === 0) continue
-      try {
-        await bucket().deleteFiles({ prefix: `attachments/${d.id}/` })
-        await d.ref.update({ attachments: [], attachmentsPurgedAt: new Date() })
-        cleaned++
-        logger.info('已清理結案附件', { id: d.id, projectName: x.projectName })
-      } catch (e) {
-        logger.error('清理附件失敗', { id: d.id, e: e.message })
-      }
-    }
-    logger.info(`附件清理完成:${cleaned} 筆`)
-  }
+  () => runCleanupOldAttachments()
 )
 
 // ── 休假預排：休假前一週提醒主管 ──────────────────────────────────

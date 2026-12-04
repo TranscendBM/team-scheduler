@@ -1,0 +1,5 @@
+# 帶 shebang(#!/usr/bin/env node) 的腳本一律用 LF。Windows 的 core.autocrlf=true 會把它們檢出成 CRLF，
+# 第一行變成 "#!/usr/bin/env node\r"，vitest(vite-node) 匯入 scripts/check-npm-audit.mjs 時會 SyntaxError；
+# Linux CI 沒有這個問題，所以只在 Windows 本機失敗。
+scripts/*.mjs text eol=lf
+scripts/*.py text eol=lf

@@ -46,6 +46,8 @@ function parseAttachmentUrl(rawUrl) {
 function isAttachmentPathForRequest(path, requestId) {
   if (!path || !requestId) return false
   const parts = path.split('/')
+  // attachments/{requestId}/{檔名}(客戶端上傳、舊附件)或 attachments/{requestId}/final/{檔名}(後端驗證後的複本)
+  if (parts.length === 4) return parts[0] === 'attachments' && parts[1] === requestId && parts[2] === 'final' && FILENAME_RE.test(parts[3])
   return parts.length === 3 && parts[0] === 'attachments' && parts[1] === requestId && FILENAME_RE.test(parts[2])
 }
 

@@ -47,13 +47,19 @@ const rulesStatus = run(
 // 執行多個測試檔，這幾份檔案的 clear/seed 互相打架會造成間歇性失敗，所以這裡強制
 // --test-concurrency=1，確保測試檔依序執行、不平行清資料。
 const integrationStatus = run(
-  'renameUserLogin + resolveActivePlannerCcEmails + shareLink 整合測試',
+  'renameUserLogin + resolveActivePlannerCcEmails + shareLink + reviewRequest + assignmentNotice + requestUploads + requestUploadLifecycle 整合測試',
   [
+    '--import',
+    './functions/test/setup-env.mjs', // 先檢查繼承的環境(正式專案/正式 bucket/矛盾設定 → 立即失敗)，再載入 Functions
     '--test',
     '--test-concurrency=1',
     'functions/test/renameUserLogin.test.js',
     'functions/test/resolveActivePlannerCcEmails.test.js',
     'functions/test/shareLink.test.js',
+    'functions/test/reviewRequest.test.js',
+    'functions/test/assignmentNotice.test.js',
+    'functions/test/requestUploads.test.js',
+    'functions/test/requestUploadLifecycle.test.js',
   ]
 )
 

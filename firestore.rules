@@ -55,37 +55,29 @@ service cloud.firestore {
       return s in ['pending', 'rejected', 'assigned', 'in_progress', 'reviewing', 'completed'];
     }
 
-    // manager 核准：pending → assigned
-    // ccPlanners 是選填欄位(核准時可另外勾選要 CC 通知的 planner，寄信邏輯見 functions/index.js
-    // notifyOnAssign)，用 .get(key, []) 才不會因為舊資料/沒勾選而擋掉整個核准動作
-    function isApproveTransition() {
-      return resource.data.status == 'pending'
-        && request.resource.data.status == 'assigned'
-        && changedOnly(['status', 'assignedDesigners', 'assignedDesignersNames', 'reviewedBy', 'reviewedAt', 'reviewNote', 'comment', 'dueDate', 'ccPlanners'])
-        && request.resource.data.assignedDesigners is list
-        && request.resource.data.assignedDesigners.size() > 0
-        && isValidCcPlanners(request.resource.data.get('ccPlanners', []))
-        && request.resource.data.reviewedBy == email()
-        && request.resource.data.reviewedAt == request.time;
+    // 「核准發稿(pending → assigned)」與「事後編輯指派/交期/備註」已不在這裡：這兩個動作要確認每位被指派的人
+    // 都是目前啟用中的設計師、交期是有效日期、附件都存好了，還要偵測並行修改，Firestore Rules 的文件讀取次數與
+    // 運算式預算做不到，所以改走 Cloud Function(callable reviewRequest，Admin SDK)，
+    // 並且在這份規則裡完全不允許客戶端直接寫這些欄位——不然舊版畫面或自行呼叫 SDK 就能繞過驗證。
+    // 這裡只保留不需要查人的「駁回」。
+
+    // 附件是否已經全部存好：新需求建立時 pendingAttachments = 要上傳的檔案數，只有可信後端(callable completeRequestAttachments，
+    // 驗證筆數、路徑、Storage 物件都在之後)才能把它歸零；客戶端完全不能改這個欄位。取消(callable cancelRequestUpload)
+    // 也由後端處理。沒有這個欄位的舊需求視為已完成；任何異常的值(null、字串、負數…)都不等於 0，一律不放行。
+    // 審核(核准、駁回)都要先過這一關，語意與 functions/requestReview.js 的 attachmentLockState === 'settled' 一致。
+    function attachmentsSettled() {
+      return resource.data.get('pendingAttachments', 0) == 0;
     }
 
     // manager 駁回：pending → rejected
     function isRejectTransition() {
       return resource.data.status == 'pending'
+        && attachmentsSettled()
         && request.resource.data.status == 'rejected'
         && changedOnly(['status', 'reviewedBy', 'reviewedAt', 'rejectReason'])
         && request.resource.data.rejectReason is string
         && request.resource.data.rejectReason.size() > 0
         && request.resource.data.reviewedBy == email();
-    }
-
-    // manager 事後編輯已審核需求的指派/交期/備註（不可改變 status）
-    function isManagerMetaEdit() {
-      return resource.data.status == request.resource.data.status
-        && resource.data.status in ['assigned', 'in_progress', 'reviewing', 'completed']
-        && changedOnly(['assignedDesigners', 'assignedDesignersNames', 'dueDate', 'comment', 'reviewNote', 'ccPlanners'])
-        && request.resource.data.assignedDesigners is list
-        && isValidCcPlanners(request.resource.data.get('ccPlanners', []));
     }
 
     // manager 在需求總表把需求標記/取消標記為重要（星號）：不限狀態，只能單獨改這一個欄位，
@@ -105,48 +97,14 @@ service cloud.firestore {
               && changedOnly(['status', 'completedAt']) && request.resource.data.completedAt == request.time);
     }
 
-    // 附件結構驗證：name/url/size 型別正確、size 落在合理範圍(對應前端 MAX_ATTACHMENT_MB=10)，
-    // storagePath(選填)若存在必須精確對應這個 requestId(attachments/{requestId}/{檔名))。
-    //
-    // 效能設計筆記 —— 這裡曾經因為疊加成本撞到 Firestore「單次請求最多 1000 個運算式」的上限，
-    // 導致合法的 10 筆附件寫入被拒，來回試了很多版本才逼近可行解，記錄下來避免後人重踩：
-    // 1) d.keys().hasOnly([...]) 極貴：無論用在單一附件(4 個允許欄位)或最外層需求文件(11 個
-    //    允許欄位)，只要呼叫就大量吃掉預算，換成 keys().size() 比對(見 isValidRequestCreate 用
-    //    d.keys().size() == 11)可以完全等價地判斷「不多不少剛好這些欄位」，但便宜很多。
-    // 2) 用 let 綁定 + 三元運算子(cond ? a : b)算「可能用不到」的值(例如「有 storagePath 才 split」)
-    //    一樣很貴 —— 即使實際執行時走的是短路的那一支，這個「let + 三元」結構本身的存在就會被
-    //    計入預算，不是只算「實際跑到的路徑」。改成把運算直接內嵌在用 && / || 短路的表達式裡
-    //    (而不是先算好存進 let)才真的便宜。
-    // 3) 因為 1000-expression 預算真的很緊，在「10 筆附件都驗證 storagePath↔requestId 綁定」
-    //    這個前提下，沒有多餘預算再驗證「附件物件是否夾帶允許清單以外的額外欄位」(a.keys() 呼叫
-    //    本身就會超支)。這裡刻意犧牲這項檢查 —— 額外欄位不是安全漏洞(前端/Cloud Function 只會讀
-    //    name/url/size/storagePath 這幾個已知欄位，不會信任或執行任何未知欄位)，只是資料整潔度
-    //    考量，兩者衝突時選擇保留安全性更高的 storagePath↔requestId 綁定。
-    function isValidAttachment(a, requestId) {
-      return a.name is string && a.name.size() > 0 && a.name.size() <= 300
-        && a.url is string && a.url.size() > 0 && a.url.size() <= 2000
-        && a.size is number && a.size > 0 && a.size <= 10485760
-        && (!('storagePath' in a) || (
-             a.storagePath is string
-             && a.storagePath.split('/').size() == 3
-             && a.storagePath.split('/')[0] == 'attachments'
-             && a.storagePath.split('/')[1] == requestId
-           ));
-    }
-    // Firestore 規則語言不支援對 list 做逐一元素的迴圈驗證，只能在已知上限(10 筆)內逐一 index 檢查
-    function isValidAttachments(atts, requestId) {
-      return atts is list && atts.size() <= 10
-        && (atts.size() < 1  || isValidAttachment(atts[0], requestId))
-        && (atts.size() < 2  || isValidAttachment(atts[1], requestId))
-        && (atts.size() < 3  || isValidAttachment(atts[2], requestId))
-        && (atts.size() < 4  || isValidAttachment(atts[3], requestId))
-        && (atts.size() < 5  || isValidAttachment(atts[4], requestId))
-        && (atts.size() < 6  || isValidAttachment(atts[5], requestId))
-        && (atts.size() < 7  || isValidAttachment(atts[6], requestId))
-        && (atts.size() < 8  || isValidAttachment(atts[7], requestId))
-        && (atts.size() < 9  || isValidAttachment(atts[8], requestId))
-        && (atts.size() < 10 || isValidAttachment(atts[9], requestId));
-    }
+    // 附件(requests.attachments)只有可信後端(Cloud Functions 的 callable，Admin SDK)能寫：
+    //  - 新需求只能以「空清單」建立(isValidRequestCreate 要求 attachments 是空陣列)；
+    //  - 提交人更新需求時 attachments 不在可改欄位裡，新增、移除、替換附件一律走 callable editRequest，
+    //    新需求的附件完成回填走 completeRequestAttachments(見 functions/requestUploads.js)。
+    // 原因：客戶端寫進來的 name/url/size/storagePath 無法證明 Storage 上真的有那個物件、也無法證明是哪個版本，
+    // 後端會驗證物件並複製成客戶端寫不到的複本(attachments/{id}/final/ 底下)才引用；規則裡逐筆驗證附件結構
+    // (舊的 isValidAttachment / isValidAttachments)已不需要，一併移除——也不再吃 1000 個運算式的預算(見 docs/firestore-rules-expression-limit.md)。
+    // 既有需求的附件欄位維持原樣可讀，舊附件的預覽與下載不受影響；提交人仍可編輯其他欄位(附件不在變更內即可)。
 
     // ccPlanners(核准/事後編輯時可另外勾選 CC 的 planner 清單)：這裡只驗證型別、上限(10 筆)、
     // 每筆是非空字串 —— 控制在 expression 預算內。是否真的對應「存在、角色是 planner、啟用中」的帳號，
@@ -169,22 +127,23 @@ service cloud.firestore {
     }
 
     // 建立需求時的必要欄位／型別／允許欄位驗證。
-    // 這 11 個欄位全部是前端 RequestNewPage 一定會送的必填欄位(沒有選填的)，用「剛好 11 個 key」
-    // 取代 d.keys().hasOnly([...11 個 key...])：hasOnly() 要拿允許清單跟這個 map 實際的 key 集合
+    // 這 12 個欄位全部是前端 RequestNewPage 一定會送的必填欄位(沒有選填的)，用「剛好 12 個 key」
+    // 取代 d.keys().hasOnly([...12 個 key...])：hasOnly() 要拿允許清單跟這個 map 實際的 key 集合
     // 做全比對，成本會隨清單長度增加，疊加在附件驗證(10 筆逐一檢查)的預算上，是這條規則超過
     // Firestore「單次請求最多 1000 個運算式」上限的主因之一(耗用大量budget，逼近上限)。
-    // d.keys().size() == 11 搭配下面逐一驗證這 11 個欄位(全部用直接欄位存取，缺任何一個都會
+    // d.keys().size() == 12 搭配下面逐一驗證這 12 個欄位(全部用直接欄位存取，缺任何一個都會
     // 求值出錯而正確擋下)，效果完全等價，但成本只是「取一次 key 數量」。
     function isValidRequestCreate(requestId) {
       let d = request.resource.data;
-      return d.keys().size() == 11
+      return d.keys().size() == 12
+        && d.pendingAttachments is int && d.pendingAttachments >= 0 && d.pendingAttachments <= 10
         && d.projectName is string && d.projectName.size() > 0 && d.projectName.size() <= 200
         && d.region is string && d.region.size() > 0
         && d.docTypes is list
         && d.dueDate is string
         && d.description is string
         && d.urgent is bool
-        && isValidAttachments(d.attachments, requestId)
+        && d.attachments is list && d.attachments.size() == 0
         && d.submittedBy == email()
         && d.submittedByName is string
         && d.status == 'pending'
@@ -242,13 +201,24 @@ service cloud.firestore {
       allow create: if whitelisted() && (isValidRequestCreate(id) || isValidSelfCreate());
 
       allow update: if
-          // manager 或臨時審核代理人：核准 / 駁回，且 status 必須落在既定 enum 內
-          ((isManager() || isDelegatedReviewer()) && isValidStatus(request.resource.data.status)
-            && (isApproveTransition() || isRejectTransition()))
-          // manager 專屬：事後編輯已審核需求的指派/交期/備註、標記重要——刻意不開放給代理人，
-          // 避免代理審核期間動到 manager 自己核准過的舊資料
-          || (isManager() && isValidStatus(request.resource.data.status)
-            && (isManagerMetaEdit() || isImportantToggle()))
+          // 提交人：需求仍在待審核時可編輯內容（不可改狀態/提交人），並驗證型別。附件不在可改欄位裡(只有後端能寫，見上方附件說明)。
+          // 放在最前面：規則依序評估各分支，非提交人在第一個條件就會短路，其他角色的分支只有它不成立時才會評估。
+          (whitelisted()
+              && resource.data.submittedBy == email()
+              && resource.data.status == 'pending'
+              && request.resource.data.status == 'pending'
+              // pendingAttachments 不在可改欄位裡(客戶端不能解鎖或加鎖)；附件還沒存完(鎖住或取消中)的需求，提交人整份都不能改，
+              // 完成回填與取消只能走可信後端。舊需求(沒有這個欄位)與已歸零的需求照常可以編輯，包含更換附件。
+              && attachmentsSettled()
+              && changedOnly(['urgent', 'region', 'projectName', 'docTypes', 'dueDate', 'description'])
+              && request.resource.data.projectName is string && request.resource.data.projectName.size() > 0
+              && request.resource.data.region is string && request.resource.data.region.size() > 0
+              && request.resource.data.get('docTypes', []) is list)
+          // manager 或臨時審核代理人(以 request.time 判定有效期間)：駁回。核准與事後編輯走 callable reviewRequest
+          || ((isManager() || isDelegatedReviewer()) && isValidStatus(request.resource.data.status)
+            && isRejectTransition())
+          // manager 專屬：標記重要(星號)
+          || (isManager() && isValidStatus(request.resource.data.status) && isImportantToggle())
           // 設計師：改自己被指派任務的狀態，只能依合法流程單步推進
           || (whitelisted() && email() in resource.data.get('assignedDesigners', []) && isDesignerTransition())
           // planner：只能把「負責區域」且「非 pending/rejected」的需求改成 completed
@@ -266,29 +236,18 @@ service cloud.firestore {
               && request.resource.data.docTypes is list
               && request.resource.data.dueDate is string
               && request.resource.data.description is string
-              && request.resource.data.urgent is bool)
-          // 提交人：需求仍在待審核時可編輯內容（不可改狀態/提交人），並驗證型別
-          || (whitelisted()
-              && resource.data.submittedBy == email()
-              && resource.data.status == 'pending'
-              && request.resource.data.status == 'pending'
-              && changedOnly(['urgent', 'region', 'projectName', 'docTypes', 'dueDate', 'description', 'attachments'])
-              && request.resource.data.projectName is string && request.resource.data.projectName.size() > 0
-              && request.resource.data.region is string && request.resource.data.region.size() > 0
-              && request.resource.data.get('docTypes', []) is list
-              && isValidAttachments(request.resource.data.get('attachments', []), id));
+              && request.resource.data.urgent is bool);
 
-      // manager 可刪任何需求；提交人只能刪自己「剛建立、還沒有任何附件」的 pending 需求 ——
-      // 這只是給 RequestNewPage 建立需求失敗時的回滾用(見該檔案 handleSubmit 的錯誤處理):
-      // addDoc 先建立 attachments:[] 的需求文件，若後續上傳/寫入附件失敗就要能刪掉這個半成品，
-      // 不然使用者重試會產生重複的空需求。attachments.size()==0 這個條件精確對應「回滾當下」
-      // 這個文件唯一可能的狀態(還沒成功寫過任何附件)，同時擋掉刪除「已經有附件、已審核、
-      // 或別人送出」的需求 —— 這些情況一律只有 manager 能刪。
+      // manager 可刪任何需求；提交人只能刪自己「沒有附件、附件鎖已解除(或舊資料沒有這個欄位)」的 pending 需求。
+      // 附件還沒存完(pendingAttachments 不為 0，包含取消中與異常旗標)的需求，提交人不能自己刪：
+      // 取消必須走 callable cancelRequestUpload，由後端先取得取消權、阻止後續回填，再清理屬於這次上傳的檔案，
+      // 否則另一個分頁剛好完成回填時，會留下指向已刪檔案的需求。
       allow delete: if isManager()
         || isSelfCreatedOwner()
         || (whitelisted()
             && resource.data.submittedBy == email()
             && resource.data.status == 'pending'
+            && attachmentsSettled()
             && resource.data.attachments.size() == 0);
     }
 
