@@ -1560,10 +1560,50 @@ export function findRenameCandidate(data, yearDocs, sheetNames, claimedIds = new
 //
 // 每筆更新一律用 { merge: true }，只寫入 Sheet 有提供的欄位，assignments/artworkDone/
 // boothSize 等 App 專屬欄位完全不會被這裡的寫入動到。
-export async function runTradeshowSheetSync(firestoreDb, { fetchFn = fetch } = {}) {
+//
+// 同步鎖與寫入保護(排程與手動共用同一條執行路徑 executeTradeshowSync)：
+// 每次執行都有獨一無二的持有者識別碼(lease.holder)。所有會改動秀展資料的寫入(新增、更新、改名、寫入 sheetMissing)
+// 都在「同一筆 Firestore 交易」裡先確認「這份鎖還是我的、而且還沒過期」才寫；不是先查鎖再另外送寫入。
+// 所以就算某次執行卡住(慢、被暫停)超過鎖的有效期、別的執行接手了，卡住的那次醒來後第一筆寫入就會失敗並整輪停止，
+// 不會新增重複的秀展、不會改寫資料，也不會把別人的鎖清掉或蓋掉別人的結果。
+//
+// 結果判定(手動畫面與排程紀錄共用 tradeshowSyncOutcome)：
+//  - success：每個分頁都讀得到(或確定該分頁不存在)，而且所有寫入都確認完成
+//  - partial：至少有一個分頁有處理，但有分頁讀取失敗，或有寫入失敗
+//  - failed：沒有任何分頁成功處理
+// 分頁狀態：ok(全部成功) / partial(部分寫入失敗) / failed(讀取失敗或全部寫入失敗) / missing(Google 不會對不存在的分頁報錯，
+// 而是回傳別的分頁內容，表頭對不上就是「該年份分頁不存在」，這是預期情況，不算失敗)。
+// 判斷一律看 status / code 欄位，不比對中文訊息文字。created/updated 只計「已確認寫入完成」的筆數。
+export class TradeshowSyncLockLostError extends Error {
+  constructor(message = '同步鎖已失效(逾時後被其他同步接手)，這一輪停止寫入') {
+    super(message)
+    this.name = 'TradeshowSyncLockLostError'
+    this.code = 'lock-lost'
+  }
+}
+
+const tradeshowSyncLockRef = (firestoreDb) => firestoreDb.collection('systemState').doc('tradeshowSync')
+
+// apply(tx) 只負責排寫入；鎖的驗證和寫入在同一筆交易裡一起提交(或一起放棄)。
+async function writeWithLease(firestoreDb, lease, nowFn, apply) {
+  await firestoreDb.runTransaction(async (tx) => {
+    const d = (await tx.get(tradeshowSyncLockRef(firestoreDb))).data() || {}
+    if (d.holder !== lease.holder || !(Number(d.runningUntil) > nowFn())) throw new TradeshowSyncLockLostError()
+    apply(tx)
+  })
+}
+
+export function tradeshowSyncOutcome(tabs) {
+  const list = tabs || []
+  if (!list.some((t) => t.status === 'ok' || t.status === 'partial')) return 'failed'
+  return list.some((t) => t.status === 'partial' || t.status === 'failed') ? 'partial' : 'success'
+}
+
+export async function runTradeshowSheetSync(firestoreDb, { fetchFn = fetch, lease, nowFn = Date.now, hooks = {} } = {}) {
+  if (!lease?.holder) throw new Error('runTradeshowSheetSync 需要同步鎖的持有者識別碼(lease.holder)')
   const currentYear = Number(taipeiTodayStr().slice(0, 4)) // 年度以台北時間為準(跨年夜 UTC 與台北差一天)
   const years = [currentYear - 1, currentYear, currentYear + 1]
-  let created = 0, updated = 0, skippedRows = 0
+  let skippedRows = 0
   const tabs = [] // 每個分頁的處理結果(手動同步會回給前端)
 
   for (const year of years) {
@@ -1573,20 +1613,20 @@ export async function runTradeshowSheetSync(firestoreDb, { fetchFn = fetch } = {
       const res = await fetchFn(tradeshowSheetCsvUrl(tabName))
       if (!res.ok) {
         logger.warn(`秀展 Sheet 分頁讀取失敗：${tabName}`, { status: res.status })
-        tabs.push({ tab: tabName, status: 'skipped', reason: `讀取失敗(HTTP ${res.status})` })
+        tabs.push({ tab: tabName, status: 'failed', code: 'fetch-failed', reason: `讀取失敗(HTTP ${res.status})`, created: 0, updated: 0, marked: 0, failedWrites: 0 })
         continue
       }
       csvText = await res.text()
     } catch (e) {
       logger.warn(`秀展 Sheet 分頁讀取發生例外：${tabName}`, e.message)
-      tabs.push({ tab: tabName, status: 'skipped', reason: '讀取發生例外' })
+      tabs.push({ tab: tabName, status: 'failed', code: 'fetch-error', reason: '讀取發生例外', created: 0, updated: 0, marked: 0, failedWrites: 0 })
       continue
     }
 
     const rows = parseCsv(csvText)
     if (!looksLikeTradeshowHeader(rows[0])) {
       logger.warn(`秀展 Sheet 分頁「${tabName}」表頭不符預期(可能該年份分頁還不存在)，整頁跳過`)
-      tabs.push({ tab: tabName, status: 'skipped', reason: '表頭不符預期或分頁不存在' })
+      tabs.push({ tab: tabName, status: 'missing', code: 'tab-missing', reason: '分頁不存在(或表頭不符預期)', created: 0, updated: 0, marked: 0, failedWrites: 0 })
       continue
     }
 
@@ -1600,9 +1640,12 @@ export async function runTradeshowSheetSync(firestoreDb, { fetchFn = fetch } = {
     } catch (e) {
       // 讀不到既有資料就沒辦法判斷哪些已經存在，硬寫會重複新增，所以這一頁這一輪整個略過，下一輪再試
       logger.warn(`秀展「${tabName}」讀取既有資料失敗，這一輪略過這一頁(不寫入)`, e.message)
-      tabs.push({ tab: tabName, status: 'skipped', reason: '讀取既有資料失敗' })
+      tabs.push({ tab: tabName, status: 'failed', code: 'load-existing-failed', reason: '讀取既有資料失敗', created: 0, updated: 0, marked: 0, failedWrites: 0 })
       continue
     }
+    await hooks.afterYearDocsLoaded?.({ tab: tabName, year }) // 測試用的同步點(正式環境沒有設定)
+
+    const stat = { tab: tabName, status: 'ok', code: null, reason: null, created: 0, updated: 0, marked: 0, failedWrites: 0 }
     const dupNames = duplicateNameSet(parsedRows) // Sheet 這一頁名稱重複的列(同一個展在不同城市各辦一場)
     const claimedIds = new Set() // 這一輪已經對應到(更新或新增)的文件 id
     for (const data of parsedRows) {
@@ -1611,28 +1654,31 @@ export async function runTradeshowSheetSync(firestoreDb, { fetchFn = fetch } = {
         const existing = pickExistingDoc(data, yearDocs, dupNames, claimedIds)
         if (existing) {
           claimedIds.add(existing.id)
-          await existing.ref.set(data, { merge: true })
-          updated++
+          await writeWithLease(firestoreDb, lease, nowFn, (tx) => tx.set(existing.ref, data, { merge: true }))
+          stat.updated++
         } else {
           const renamed = findRenameCandidate(data, yearDocs, sheetNames, claimedIds)
           if (renamed) {
             claimedIds.add(renamed.id)
-            await renamed.ref.set(data, { merge: true })
+            await writeWithLease(firestoreDb, lease, nowFn, (tx) => tx.set(renamed.ref, data, { merge: true }))
             logger.info('秀展同步：Sheet 上改了名稱，沿用原本那一筆(保留指派)', { id: renamed.id, from: renamed.name, to: data.name })
-            updated++
+            stat.updated++
             continue
           }
-          const addedRef = await firestoreDb.collection('projects').add({
+          const addedRef = firestoreDb.collection('projects').doc()
+          await writeWithLease(firestoreDb, lease, nowFn, (tx) => tx.create(addedRef, {
             ...data,
             assignments: [],
             status: data.status || '提案通過',
             source: 'google-sheet',
             createdAt: new Date().toISOString(),
-          })
+          }))
           claimedIds.add(addedRef.id)
-          created++
+          stat.created++
         }
       } catch (e) {
+        if (e instanceof TradeshowSyncLockLostError) throw e
+        stat.failedWrites++
         logger.error(`秀展同步寫入失敗：${data.name}`, e.message)
       }
     }
@@ -1642,32 +1688,53 @@ export async function runTradeshowSheetSync(firestoreDb, { fetchFn = fetch } = {
     if (sheetNames.size > 0) {
       try {
         const snap = await firestoreDb.collection('projects').where('type', '==', 'tradeshow').where('year', '==', year).get()
-        const yearDocs = snap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
-        const orphanIds = new Set(findSheetOrphans(yearDocs, sheetNames, { dupNames, touchedIds: claimedIds }).map((d) => d.id))
-        for (const d of yearDocs) {
+        const markDocs = snap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
+        const orphanIds = new Set(findSheetOrphans(markDocs, sheetNames, { dupNames, touchedIds: claimedIds }).map((d) => d.id))
+        for (const d of markDocs) {
           const isOrphan = orphanIds.has(d.id)
-          if (isOrphan !== !!d.sheetMissing) await d.ref.set({ sheetMissing: isOrphan }, { merge: true })
+          if (isOrphan === !!d.sheetMissing) continue
+          try {
+            await writeWithLease(firestoreDb, lease, nowFn, (tx) => tx.set(d.ref, { sheetMissing: isOrphan }, { merge: true }))
+            stat.marked++
+          } catch (e) {
+            if (e instanceof TradeshowSyncLockLostError) throw e
+            stat.failedWrites++
+            logger.error(`秀展「${tabName}」寫入 sheetMissing 失敗：${d.name}`, e.message)
+          }
         }
         if (orphanIds.size > 0) {
           logger.warn(`秀展：網站上有、但 Google Sheet「${tabName}」已經沒有的場次`, {
             count: orphanIds.size,
-            shows: yearDocs.filter((d) => orphanIds.has(d.id)).map((d) => ({ id: d.id, name: d.name, office: d.office || '', source: d.source || '(手動建立)' })),
+            shows: markDocs.filter((d) => orphanIds.has(d.id)).map((d) => ({ id: d.id, name: d.name, office: d.office || '', source: d.source || '(手動建立)' })),
           })
         }
       } catch (e) {
+        if (e instanceof TradeshowSyncLockLostError) throw e
+        stat.failedWrites++
         logger.error(`秀展「${tabName}」標記 Sheet 已移除的場次失敗`, e.message)
       }
     }
-    tabs.push({ tab: tabName, status: 'ok' })
+
+    if (stat.failedWrites > 0) {
+      stat.status = stat.created + stat.updated + stat.marked > 0 ? 'partial' : 'failed'
+      stat.code = 'write-failed'
+      stat.reason = `${stat.failedWrites} 筆寫入失敗`
+    }
+    tabs.push(stat)
   }
 
-  logger.info('秀展 Google Sheet 同步完成', { created, updated, skippedRows })
-  return { created, updated, skippedRows, tabs }
+  const created = tabs.reduce((n, t) => n + t.created, 0)
+  const updated = tabs.reduce((n, t) => n + t.updated, 0)
+  const failedWrites = tabs.reduce((n, t) => n + t.failedWrites, 0)
+  const outcome = tradeshowSyncOutcome(tabs)
+  logger.info('秀展 Google Sheet 同步完成', { outcome, created, updated, skippedRows, failedWrites })
+  return { ok: outcome === 'success', outcome, created, updated, skippedRows, failedWrites, tabs }
 }
 
 // ── 同步鎖 ───────────────────────────────────────────────────────────────────
 // 排程(每 30 分鐘)與主管手動「立即同步」會共用同一份同步邏輯。兩個同時跑會有「兩邊都判斷沒有這場、
 // 各自新增一筆」的重複風險，所以用 systemState/tradeshowSync 當鎖：
+//  - holder：目前持有鎖的那一次執行的識別碼(每次執行都不同)
 //  - runningUntil：有人正在跑，到這個時間點前別人不能開跑(逾時自動失效，避免函式中途死掉鎖不放)
 //  - lastFinishedAt：上一輪結束時間，手動同步用它做冷卻，避免連點狂打 Google Sheet
 // systemState 沒有在 firestore.rules 開放任何客戶端存取，只有 Admin SDK(Cloud Function)讀寫。
@@ -1675,7 +1742,7 @@ const TRADESHOW_SYNC_LOCK_MS = 5 * 60 * 1000
 export const TRADESHOW_SYNC_COOLDOWN_MS = 15 * 1000
 
 export async function acquireTradeshowSyncLock(firestoreDb, holder, { cooldownMs = 0, nowMs = Date.now() } = {}) {
-  const ref = firestoreDb.collection('systemState').doc('tradeshowSync')
+  const ref = tradeshowSyncLockRef(firestoreDb)
   return firestoreDb.runTransaction(async (tx) => {
     const d = (await tx.get(ref)).data() || {}
     if (Number(d.runningUntil) > nowMs) return { ok: false, reason: 'running', retryAfterSec: Math.ceil((d.runningUntil - nowMs) / 1000) }
@@ -1687,13 +1754,55 @@ export async function acquireTradeshowSyncLock(firestoreDb, holder, { cooldownMs
   })
 }
 
-export async function releaseTradeshowSyncLock(firestoreDb, summary, { nowMs = Date.now() } = {}) {
-  await firestoreDb.collection('systemState').doc('tradeshowSync').set({ runningUntil: 0, lastFinishedAt: nowMs, lastResult: summary }, { merge: true })
+// 釋放鎖並寫入本輪結果：在交易裡核對持有者，不是自己的鎖(已被別人接手)就什麼都不動。
+export async function releaseTradeshowSyncLock(firestoreDb, holder, summary, { nowMs = Date.now() } = {}) {
+  const ref = tradeshowSyncLockRef(firestoreDb)
+  return firestoreDb.runTransaction(async (tx) => {
+    const d = (await tx.get(ref)).data() || {}
+    if (d.holder !== holder) return { released: false }
+    tx.set(ref, { runningUntil: 0, holder: null, lastFinishedAt: nowMs, lastResult: summary }, { merge: true })
+    return { released: true }
+  })
+}
+
+// 排程與手動共用的執行路徑：搶鎖 → 同步 → 判定結果 → 在交易裡釋放鎖並寫入結果。
+// 回傳 { status: 'busy', reason, retryAfterSec } | { status: 'lock-lost' } | { status: 'done', result }；同步本身拋出的例外會往外丟(鎖已盡量釋放)。
+export async function executeTradeshowSync(firestoreDb, { source, by, cooldownMs = 0, fetchFn = fetch, nowFn = Date.now, hooks } = {}) {
+  const holder = `${source}:${randomUUID()}`
+  const lock = await acquireTradeshowSyncLock(firestoreDb, holder, { cooldownMs, nowMs: nowFn() })
+  if (!lock.ok) return { status: 'busy', reason: lock.reason, retryAfterSec: lock.retryAfterSec }
+
+  let result
+  try {
+    result = await runTradeshowSheetSync(firestoreDb, { fetchFn, lease: { holder }, nowFn, hooks })
+  } catch (e) {
+    const lost = e instanceof TradeshowSyncLockLostError
+    try {
+      // 鎖已被別人接手時，這裡的核對會讓釋放什麼都不做，不會動到對方的鎖與結果
+      await releaseTradeshowSyncLock(firestoreDb, holder, { ok: false, outcome: 'failed', by, error: lost ? 'lock-lost' : String(e?.message || e).slice(0, 200) }, { nowMs: nowFn() })
+    } catch (releaseErr) {
+      logger.error('秀展同步：釋放鎖失敗', releaseErr.message)
+    }
+    if (lost) {
+      logger.error('秀展同步：同步鎖逾時被其他同步接手，這一輪已停止寫入', { by })
+      return { status: 'lock-lost' }
+    }
+    throw e
+  }
+
+  const summary = {
+    ok: result.ok, outcome: result.outcome, by,
+    created: result.created, updated: result.updated, skippedRows: result.skippedRows, failedWrites: result.failedWrites,
+    tabs: result.tabs.map((t) => ({ tab: t.tab, status: t.status, code: t.code ?? null })),
+  }
+  const released = await releaseTradeshowSyncLock(firestoreDb, holder, summary, { nowMs: nowFn() })
+  if (!released.released) logger.warn('秀展同步：結束時鎖已被其他同步接手，不寫入本輪結果', { by })
+  return { status: 'done', result }
 }
 
 // 手動同步的核心：不綁 onCall，方便用 Firestore emulator 直接整合測試(fetchFn 可注入假的 Sheet 回應)。
 // 只有「啟用中的主管」能執行(跟 renameUserLogin 同一個標準)。
-export async function syncTradeshowsNowCore(firestoreDb, callerEmail, { fetchFn = fetch, nowFn = Date.now } = {}) {
+export async function syncTradeshowsNowCore(firestoreDb, callerEmail, { fetchFn = fetch, nowFn = Date.now, hooks } = {}) {
   if (!callerEmail) throw new HttpsError('unauthenticated', '請先登入')
   const callerSnap = await firestoreDb.collection('users').doc(callerEmail).get()
   const caller = callerSnap.exists ? callerSnap.data() : null
@@ -1701,27 +1810,25 @@ export async function syncTradeshowsNowCore(firestoreDb, callerEmail, { fetchFn 
     throw new HttpsError('permission-denied', '只有啟用中的主管可以執行同步')
   }
 
-  const lock = await acquireTradeshowSyncLock(firestoreDb, `manual:${callerEmail}`, { cooldownMs: TRADESHOW_SYNC_COOLDOWN_MS, nowMs: nowFn() })
-  if (!lock.ok) {
-    const msg = lock.reason === 'running'
-      ? '目前正在同步中，請稍後再試'
-      : `剛同步過，請 ${lock.retryAfterSec} 秒後再試`
-    throw new HttpsError('resource-exhausted', msg)
-  }
-
-  let result
+  let run
   try {
-    result = await runTradeshowSheetSync(firestoreDb, { fetchFn })
+    run = await executeTradeshowSync(firestoreDb, { source: 'manual', by: callerEmail, cooldownMs: TRADESHOW_SYNC_COOLDOWN_MS, fetchFn, nowFn, hooks })
   } catch (e) {
-    await releaseTradeshowSyncLock(firestoreDb, { ok: false, by: callerEmail, error: String(e?.message || e).slice(0, 200) }, { nowMs: nowFn() })
     logger.error('手動同步秀展失敗', e.message)
     throw new HttpsError('internal', '同步失敗，請稍後再試')
   }
-  // 每個分頁都被略過 = 一筆資料都沒同步到(例如 Sheet 讀不到)，不能回報成功
-  const okTabs = result.tabs.filter((t) => t.status === 'ok').length
-  await releaseTradeshowSyncLock(firestoreDb, { ok: okTabs > 0, by: callerEmail, created: result.created, updated: result.updated, skippedRows: result.skippedRows }, { nowMs: nowFn() })
-  logger.info('主管手動同步秀展', { by: callerEmail, created: result.created, updated: result.updated, okTabs })
-  return { ok: okTabs > 0, created: result.created, updated: result.updated, skippedRows: result.skippedRows, tabs: result.tabs }
+  if (run.status === 'busy') {
+    const msg = run.reason === 'running'
+      ? '目前正在同步中，請稍後再試'
+      : `剛同步過，請 ${run.retryAfterSec} 秒後再試`
+    throw new HttpsError('resource-exhausted', msg)
+  }
+  if (run.status === 'lock-lost') {
+    throw new HttpsError('aborted', '同步執行太久，已由新的同步接手，這次已停止，請稍後再試')
+  }
+  const { ok, outcome, created, updated, skippedRows, failedWrites, tabs } = run.result
+  logger.info('主管手動同步秀展', { by: callerEmail, outcome, created, updated, failedWrites })
+  return { ok, outcome, created, updated, skippedRows, failedWrites, tabs }
 }
 
 export const syncTradeshowsNow = onCall({ region: 'asia-east1', timeoutSeconds: 120 }, async (request) => {
@@ -1729,22 +1836,22 @@ export const syncTradeshowsNow = onCall({ region: 'asia-east1', timeoutSeconds: 
   return syncTradeshowsNowCore(db, callerEmail)
 })
 
+// 排程的核心(同樣不綁 onSchedule，方便整合測試)：有人正在同步就跳過這一輪(30 分鐘後還會再跑)，
+// 避免兩邊同時寫入造成重複新增。結果寫進 systemState/tradeshowSync.lastResult，判定規則與手動同步相同。
+export async function scheduledTradeshowSyncCore(firestoreDb, { fetchFn = fetch, nowFn = Date.now, hooks } = {}) {
+  const run = await executeTradeshowSync(firestoreDb, { source: 'schedule', by: 'schedule', fetchFn, nowFn, hooks })
+  if (run.status === 'busy') {
+    logger.info('秀展排程同步：目前已有同步在執行，跳過這一輪', { retryAfterSec: run.retryAfterSec })
+  } else if (run.status === 'done' && run.result.outcome !== 'success') {
+    logger.error('秀展排程同步沒有完全成功', { outcome: run.result.outcome, failedWrites: run.result.failedWrites, tabs: run.result.tabs.map((t) => ({ tab: t.tab, status: t.status, code: t.code })) })
+  }
+  return run
+}
+
 export const syncTradeshowsFromSheet = onSchedule(
   { schedule: '*/30 * * * *', timeZone: 'Asia/Taipei', region: 'asia-east1' },
   async () => {
-    // 有主管正在手動同步就跳過這一輪(30 分鐘後還會再跑)，避免兩邊同時寫入造成重複新增
-    const lock = await acquireTradeshowSyncLock(db, 'schedule')
-    if (!lock.ok) {
-      logger.info('秀展排程同步：目前已有同步在執行，跳過這一輪', { retryAfterSec: lock.retryAfterSec })
-      return
-    }
-    try {
-      const result = await runTradeshowSheetSync(db)
-      await releaseTradeshowSyncLock(db, { ok: true, by: 'schedule', created: result.created, updated: result.updated, skippedRows: result.skippedRows })
-    } catch (e) {
-      await releaseTradeshowSyncLock(db, { ok: false, by: 'schedule', error: String(e?.message || e).slice(0, 200) })
-      throw e
-    }
+    await scheduledTradeshowSyncCore(db)
   }
 )
 
