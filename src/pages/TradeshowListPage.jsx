@@ -7,12 +7,17 @@ import { useOpenSync } from '../utils/useOpenSync'
 import OpenMissingNotice from '../components/OpenMissingNotice'
 import { collection, onSnapshot, deleteDoc, doc } from 'firebase/firestore'
 import * as XLSX from '@e965/xlsx'
-import { db } from '../firebase'
+import { httpsCallable } from 'firebase/functions'
+import { db, functions } from '../firebase'
+import { syncResultMessage, syncErrorMessage } from '../utils/tradeshowSyncMessage'
 import { useAuth } from '../contexts/AuthContext'
 import TradeshowEditModal from '../components/TradeshowEditModal'
 import { sortByOfficeOrder } from '../utils/officeCurrency'
 import { assignedPersonIds, hasAssignedPerson } from '../utils/tradeshowAssignments'
 import { tbdLabel } from '../utils/tradeshowCountdown'
+
+// 主管手動「立即同步」Google Sheet(後端同樣會擋非主管，這裡只是不顯示按鈕)
+const syncTradeshowsNowFn = httpsCallable(functions, 'syncTradeshowsNow')
 
 const fmtNum = (n) => (n || n === 0) ? Math.round(n).toLocaleString() : ''
 const fmtMoney = (n) => (n || n === 0) ? Math.round(n).toLocaleString() : ''
@@ -66,6 +71,8 @@ export default function TradeshowListPage() {
   const [editing, setEditing] = useState(null)     // 編輯中的秀展（null = 未開啟）
   const [creating, setCreating] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState(null)
+  const [syncing, setSyncing] = useState(false)
+  const [syncMsg, setSyncMsg] = useState(null)     // { type: 'success' | 'warning' | 'error', text }
 
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'projects'), snap => {
@@ -114,6 +121,20 @@ export default function TradeshowListPage() {
     setDeleteConfirm(null)
   }
 
+  async function handleSyncNow() {
+    if (!isManager || syncing) return
+    setSyncing(true)
+    setSyncMsg(null)
+    try {
+      const res = await syncTradeshowsNowFn()
+      setSyncMsg(syncResultMessage(res.data))
+    } catch (e) {
+      setSyncMsg({ type: 'error', text: syncErrorMessage(e) })
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   function exportExcel() {
     const rows = filtered.map(p => {
       const row = { 秀展名稱: p.name }
@@ -133,6 +154,13 @@ export default function TradeshowListPage() {
       <div className="flex items-center justify-between mb-1">
         <h1 className="text-2xl font-bold text-gray-800">展覽列表</h1>
         <div className="flex items-center gap-2">
+          {isManager && (
+            <button onClick={handleSyncNow} disabled={syncing}
+              title="立即從 Google Sheet 同步秀展(系統本來每 30 分鐘會自動同步一次)"
+              className="bg-white border border-gray-300 text-gray-600 text-sm px-4 py-2 rounded-lg hover:bg-gray-50 font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              <Icon name="refresh" className={syncing ? 'animate-spin' : ''} />{syncing ? '同步中…' : '立即同步'}
+            </button>
+          )}
           <button onClick={exportExcel}
             className="bg-white border border-gray-300 text-gray-600 text-sm px-4 py-2 rounded-lg hover:bg-gray-50 font-medium">
             <Icon name="download" />匯出 Excel
@@ -145,6 +173,13 @@ export default function TradeshowListPage() {
           )}
         </div>
       </div>
+      {isManager && syncMsg && (
+        <div role="status"
+          className={`text-sm rounded-lg px-3 py-2 mb-3 border ${syncMsg.type === 'success' ? 'bg-green-50 border-green-200 text-green-800' : syncMsg.type === 'warning' ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-red-50 border-red-200 text-red-700'}`}>
+          {syncMsg.text}
+          <button onClick={() => setSyncMsg(null)} className="ml-3 text-xs underline opacity-70 hover:opacity-100">關閉</button>
+        </div>
+      )}
       <p className="text-sm text-gray-500 mb-4">
         {filtered.filter(p => !isSheetRemoved(p)).length} 場秀展，接近試算表格式方便核對資料
         {filtered.some(isSheetRemoved) && `（另有 ${filtered.filter(isSheetRemoved).length} 場 Google Sheet 已刪除，不計入統計，標示「Sheet 已無」）`}
