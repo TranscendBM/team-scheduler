@@ -1331,7 +1331,8 @@ const OFFICE_CURRENCY = {
 }
 
 function tradeshowSheetCsvUrl(tabName) {
-  return `https://docs.google.com/spreadsheets/d/${TRADESHOW_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tabName)}`
+  const base = `https://docs.google.com/spreadsheets/d/${TRADESHOW_SHEET_ID}/gviz/tq?tqx=out:csv`
+  return tabName ? `${base}&sheet=${encodeURIComponent(tabName)}` : base
 }
 
 // 手刻一個小型、正確處理引號/跳脫/欄位內換行的 CSV parser(不引入新的 npm 依賴)。
@@ -1571,9 +1572,12 @@ export function findRenameCandidate(data, yearDocs, sheetNames, claimedIds = new
 //  - success：每個分頁都讀得到(或確定該分頁不存在)，而且所有寫入都確認完成
 //  - partial：至少有一個分頁有處理，但有分頁讀取失敗，或有寫入失敗
 //  - failed：沒有任何分頁成功處理
-// 分頁狀態：ok(全部成功) / partial(部分寫入失敗) / failed(讀取失敗或全部寫入失敗) / missing(Google 不會對不存在的分頁報錯，
-// 而是回傳別的分頁內容，表頭對不上就是「該年份分頁不存在」，這是預期情況，不算失敗)。
+// 分頁狀態：ok(全部成功) / partial(部分寫入失敗) / failed(讀取失敗、格式錯誤或全部寫入失敗) / missing(確認該年份分頁不存在，預期情況，不算失敗)。
+// 「分頁不存在」的確認方式：Google 對不存在的分頁名稱不會報錯，而是回傳第一個分頁的內容(HTTP 200)。所以表頭對不上時，
+// 再抓一次不指定分頁的預設內容，兩者完全相同才確認是「不存在」(tab-missing)；不相同、或沒辦法確認(預設內容抓不到)
+// 一律當成格式錯誤(bad-format)，不略過、不寫入，整輪最多是部分成功。
 // 判斷一律看 status / code 欄位，不比對中文訊息文字。created/updated 只計「已確認寫入完成」的筆數。
+// 另外 outcome 'superseded'：本輪寫完後，結束時發現鎖已被其他同步接手，只保留已確認的筆數，不寫入結果、不動對方的鎖。
 export class TradeshowSyncLockLostError extends Error {
   constructor(message = '同步鎖已失效(逾時後被其他同步接手)，這一輪停止寫入') {
     super(message)
@@ -1605,6 +1609,20 @@ export async function runTradeshowSheetSync(firestoreDb, { fetchFn = fetch, leas
   const years = [currentYear - 1, currentYear, currentYear + 1]
   let skippedRows = 0
   const tabs = [] // 每個分頁的處理結果(手動同步會回給前端)
+  // Google 對不存在的分頁會回傳第一個分頁的內容；只有表頭對不上時才需要去抓一次來比對(每輪最多一次)
+  let firstSheetText
+  const confirmTabMissing = async (csvText) => {
+    if (firstSheetText === undefined) {
+      try {
+        const res = await fetchFn(tradeshowSheetCsvUrl())
+        firstSheetText = res.ok ? await res.text() : null
+      } catch (e) {
+        firstSheetText = null
+      }
+    }
+    const norm = (t) => String(t ?? '').replace(/\r\n/g, '\n').trim()
+    return typeof firstSheetText === 'string' && norm(firstSheetText) !== '' && norm(firstSheetText) === norm(csvText)
+  }
 
   for (const year of years) {
     const tabName = `TS Attend ${year}`
@@ -1625,8 +1643,13 @@ export async function runTradeshowSheetSync(firestoreDb, { fetchFn = fetch, leas
 
     const rows = parseCsv(csvText)
     if (!looksLikeTradeshowHeader(rows[0])) {
-      logger.warn(`秀展 Sheet 分頁「${tabName}」表頭不符預期(可能該年份分頁還不存在)，整頁跳過`)
-      tabs.push({ tab: tabName, status: 'missing', code: 'tab-missing', reason: '分頁不存在(或表頭不符預期)', created: 0, updated: 0, marked: 0, failedWrites: 0 })
+      if (await confirmTabMissing(csvText)) {
+        logger.info(`秀展 Sheet 分頁「${tabName}」不存在(Google 回傳的是第一個分頁)，整頁跳過`)
+        tabs.push({ tab: tabName, status: 'missing', code: 'tab-missing', reason: '分頁不存在', created: 0, updated: 0, marked: 0, failedWrites: 0 })
+      } else {
+        logger.error(`秀展 Sheet 分頁「${tabName}」表頭不符預期，也無法確認是分頁不存在，整頁跳過(不寫入)`)
+        tabs.push({ tab: tabName, status: 'failed', code: 'bad-format', reason: '格式錯誤(表頭不符預期)', created: 0, updated: 0, marked: 0, failedWrites: 0 })
+      }
       continue
     }
 
@@ -1766,7 +1789,8 @@ export async function releaseTradeshowSyncLock(firestoreDb, holder, summary, { n
 }
 
 // 排程與手動共用的執行路徑：搶鎖 → 同步 → 判定結果 → 在交易裡釋放鎖並寫入結果。
-// 回傳 { status: 'busy', reason, retryAfterSec } | { status: 'lock-lost' } | { status: 'done', result }；同步本身拋出的例外會往外丟(鎖已盡量釋放)。
+// 回傳 { status: 'busy', reason, retryAfterSec } | { status: 'lock-lost' } | { status: 'superseded', result } | { status: 'done', result }；
+// 同步本身拋出的例外會往外丟(鎖已盡量釋放)。superseded = 寫入都完成了，但結束時鎖已被接手，result 保留已確認的筆數。
 export async function executeTradeshowSync(firestoreDb, { source, by, cooldownMs = 0, fetchFn = fetch, nowFn = Date.now, hooks } = {}) {
   const holder = `${source}:${randomUUID()}`
   const lock = await acquireTradeshowSyncLock(firestoreDb, holder, { cooldownMs, nowMs: nowFn() })
@@ -1795,8 +1819,15 @@ export async function executeTradeshowSync(firestoreDb, { source, by, cooldownMs
     created: result.created, updated: result.updated, skippedRows: result.skippedRows, failedWrites: result.failedWrites,
     tabs: result.tabs.map((t) => ({ tab: t.tab, status: t.status, code: t.code ?? null })),
   }
+  await hooks?.beforeRelease?.() // 測試用的同步點(正式環境沒有設定)
   const released = await releaseTradeshowSyncLock(firestoreDb, holder, summary, { nowMs: nowFn() })
-  if (!released.released) logger.warn('秀展同步：結束時鎖已被其他同步接手，不寫入本輪結果', { by })
+  if (!released.released) {
+    // 本輪的寫入都是在持有鎖時確認完成的，不會回滾；但鎖與 lastResult 已經是接手者的，這裡一律不動，也不能回報成一般成功
+    logger.error('秀展同步：結束時鎖已被其他同步接手，本輪不寫入結果(已確認的寫入不會回滾)', {
+      by, runOutcome: result.outcome, created: result.created, updated: result.updated, failedWrites: result.failedWrites,
+    })
+    return { status: 'superseded', result }
+  }
   return { status: 'done', result }
 }
 
@@ -1827,6 +1858,11 @@ export async function syncTradeshowsNowCore(firestoreDb, callerEmail, { fetchFn 
     throw new HttpsError('aborted', '同步執行太久，已由新的同步接手，這次已停止，請稍後再試')
   }
   const { ok, outcome, created, updated, skippedRows, failedWrites, tabs } = run.result
+  if (run.status === 'superseded') {
+    // 已確認的筆數照實回報，但不是成功：本輪被其他同步接手，結果沒有記錄
+    logger.warn('主管手動同步秀展：結束時已被其他同步接手', { by: callerEmail, runOutcome: outcome, created, updated, failedWrites })
+    return { ok: false, outcome: 'superseded', superseded: true, runOutcome: outcome, created, updated, skippedRows, failedWrites, tabs }
+  }
   logger.info('主管手動同步秀展', { by: callerEmail, outcome, created, updated, failedWrites })
   return { ok, outcome, created, updated, skippedRows, failedWrites, tabs }
 }

@@ -42,6 +42,33 @@ describe('syncResultMessage', () => {
     expect(m.type).toBe('error')
     expect(m.text).toContain('3 筆寫入失敗')
   })
+  it('某分頁格式錯誤(bad-format)：部分成功，指出是哪一頁的格式錯誤，不說成分頁不存在', () => {
+    const tabs = [tab('TS Attend 2026', 'ok'), tab('TS Attend 2027', 'failed', 'bad-format'), tab('TS Attend 2025', 'missing', 'tab-missing')]
+    const m = syncResultMessage({ ok: false, outcome: 'partial', created: 1, updated: 0, skippedRows: 0, failedWrites: 0, tabs })
+    expect(m.type).toBe('warning')
+    expect(m.text).toContain('TS Attend 2027 格式錯誤')
+    expect(m.text).not.toContain('TS Attend 2025')
+    expect(m.text).not.toMatch(/^同步完成/)
+  })
+  it('只有格式錯誤、沒有任何分頁成功：顯示錯誤並提到格式錯誤', () => {
+    const m = syncResultMessage({ ok: false, outcome: 'failed', created: 0, updated: 0, skippedRows: 0, failedWrites: 0, tabs: [tab('TS Attend 2026', 'failed', 'bad-format')] })
+    expect(m.type).toBe('error')
+    expect(m.text).toContain('TS Attend 2026 格式錯誤')
+  })
+  it('結束時鎖已被其他同步接手(superseded)：不是成功，保留已確認筆數，說明結果沒有記錄、寫入不回滾', () => {
+    const m = syncResultMessage({ ok: false, outcome: 'superseded', superseded: true, runOutcome: 'success', created: 2, updated: 3, skippedRows: 0, failedWrites: 0, tabs: okTabs })
+    expect(m.type).toBe('warning')
+    expect(m.text).toContain('被其他同步接手')
+    expect(m.text).toContain('新增 2 場')
+    expect(m.text).toContain('更新 3 場')
+    expect(m.text).toContain('不會回滾')
+    expect(m.text).not.toMatch(/^同步完成/)
+  })
+  it('superseded 時有寫入失敗也要顯示筆數', () => {
+    const m = syncResultMessage({ ok: false, outcome: 'superseded', superseded: true, runOutcome: 'partial', created: 1, updated: 0, failedWrites: 2, tabs: [] })
+    expect(m.type).toBe('warning')
+    expect(m.text).toContain('2 筆寫入失敗')
+  })
   it('不認得的 outcome 一律當成失敗，不顯示成功', () => {
     expect(syncResultMessage({ ok: true, outcome: 'whatever', tabs: [] }).type).toBe('error')
   })
