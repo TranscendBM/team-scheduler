@@ -3,8 +3,10 @@ import {
   URGENT_LEAD_DAYS, toLocalDateStr, leadDays, isAutoUrgent, urgentInfo, buildMonthlyStats, requestsOfMonth,
 } from '../../src/utils/requestUrgency.js'
 
-// 用本地時間建立 Date，避免時區讓日期差一天
-const at = (y, m, d, h = 10) => new Date(y, m - 1, d, h, 30)
+// 用「台北時間(+08:00)」建立 Date：toLocalDateStr 固定以台北時區算日期，測試資料也要帶明確時區，
+// 不能依賴執行機器的本地時區(CI 是 UTC，用本地時間建立會讓日期差一天)
+const pad = (n) => String(n).padStart(2, '0')
+const at = (y, m, d, h = 10) => new Date(`${y}-${pad(m)}-${pad(d)}T${pad(h)}:30:00+08:00`)
 const ts = (date) => ({ toDate: () => date, seconds: Math.floor(date.getTime() / 1000) })
 const req = (o) => ({ status: 'assigned', region: 'HQ', urgent: false, dueDate: '2099-01-01', createdAt: ts(at(2026, 11, 3)), ...o })
 
