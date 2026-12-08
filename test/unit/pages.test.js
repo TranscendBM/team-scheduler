@@ -56,9 +56,9 @@ describe('canAccess', () => {
 })
 
 describe("canAccess — role 'requester'(他部門申請人)", () => {
-  const allowed = ['my-dashboard', 'request/new', 'my-requests']
+  const allowed = ['my-dashboard', 'request/new', 'my-requests', 'business-contacts']
 
-  it('只看得到「我的儀表板、提交需求、我的需求」三頁', () => {
+  it('只看得到已開放的儀表板、發稿與聯絡簿頁面', () => {
     const visible = PAGES.filter((p) => canAccess({}, p.key, 'requester')).map((p) => p.key)
     expect(visible.sort()).toEqual([...allowed].sort())
   })
@@ -80,4 +80,12 @@ describe("canAccess — role 'requester'(他部門申請人)", () => {
     for (const p of PAGES.filter((x) => x.fixed)) expect(canAccess({}, p.key, 'requester')).toBe(false)
     expect(canAccess({}, 'my-dashboard', 'stranger')).toBe(false)
   })
+})
+
+it('業務聯絡簿固定開放給已知的四種登入角色，不受權限矩陣覆蓋', () => {
+  for (const role of ['manager', 'designer', 'planner', 'requester']) {
+    expect(canAccess({ 'business-contacts': { [role]: false } }, 'business-contacts', role)).toBe(true)
+  }
+  expect(canAccess({}, 'business-contacts', 'unknown')).toBe(false)
+  expect(ADJUSTABLE_PAGES.some(p => p.key === 'business-contacts')).toBe(false)
 })

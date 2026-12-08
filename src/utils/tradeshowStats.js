@@ -17,6 +17,9 @@ export function isTradeshowEnded(p, today) {
 // Sheet 之後補回這一場，下一輪同步會取消 sheetMissing 標記，就自動算回來。
 export const isSheetRemoved = (p) => p?.sheetMissing === true && p?.source === 'google-sheet'
 
+// 與「Sheet 已無」分開：評估中的資料仍在 Sheet，也仍保留在 App 的資料庫，但不列入展覽或統計。
+export const isSheetPending = (p) => p?.year === 2027 && p?.source === 'google-sheet' && p?.sheetPending === true
+
 // 展覽列表預設要看哪一年：12 月起進入明年度規劃，就預設看明年；其餘月份看今年。
 // (不看資料筆數，所以一打開就是對的年份，不會因為資料還沒載入而跳來跳去)
 export function defaultListYear(today) {

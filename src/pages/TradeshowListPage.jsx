@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import DuplicateShowsPanel from '../components/DuplicateShowsPanel'
 import { taipeiToday } from '../utils/taipeiDate'
-import { defaultListYear, isSheetRemoved } from '../utils/tradeshowStats'
+import { defaultListYear, isSheetPending, isSheetRemoved } from '../utils/tradeshowStats'
 import Icon from '../components/Icon'
 import { useOpenSync } from '../utils/useOpenSync'
 import OpenMissingNotice from '../components/OpenMissingNotice'
@@ -69,7 +69,7 @@ export default function TradeshowListPage() {
 
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'projects'), snap => {
-      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'tradeshow'))
+      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'tradeshow' && !isSheetPending(p)))
       setLoaded(true)
     }, () => setLoaded(true))
     const u2 = onSnapshot(collection(db, 'people'), snap =>
