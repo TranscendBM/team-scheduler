@@ -7,7 +7,7 @@ import { OFFICE_ORDER, sortByOfficeOrder } from '../utils/officeCurrency'
 import { perBoothRentByOffice } from '../utils/boothCost'
 import { copyTable } from '../utils/tableCopy'
 import { dateStr } from '../utils/requestUrgency'
-import { defaultAnalysisYear, isSheetRemoved, boothFormatByOffice, boothSizeByOffice, costByOffice, officesOfRegions, monthlyCounts, filterByOffices } from '../utils/tradeshowStats'
+import { defaultAnalysisYear, isSheetPending, isSheetRemoved, boothFormatByOffice, boothSizeByOffice, costByOffice, officesOfRegions, monthlyCounts, filterByOffices } from '../utils/tradeshowStats'
 import { REGIONS, resolveRegionPlanners, plannerNames, regionKeyOfOffice } from '../utils/regionPlanners'
 
 const MONTH_LABELS = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
@@ -163,7 +163,7 @@ export default function TradeshowAnalysisPage() {
 
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'projects'), snap =>
-      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'tradeshow')))
+      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'tradeshow' && !isSheetPending(p))))
     const u2 = onSnapshot(collection(db, 'people'), snap =>
       setPeople(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     // 地區 → Planner 對應(在「負責人與設計師管理」設定，每年可不同)

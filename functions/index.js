@@ -1485,6 +1485,37 @@ export function mapSheetRowToProject(cells, year) {
   return data
 }
 
+// 2027 的規劃表同時含已核准與評估中的場次。其他年度沿用原本的同步行為。
+function isPending2027Status(status, year) {
+  const value = cleanCell(status)
+  return year === 2027 && (value === '' || value === '評估中')
+}
+
+// 已誤匯入的場次只做可逆標記。不以名稱單獨比對，避免同名異地、不同日期被誤隱藏。
+function pendingTradeshowIdentity(p) {
+  return JSON.stringify([p.name, p.office, p.startDate, p.endDate])
+}
+
+function matchPending2027Imports(parsedRows, yearDocs, year) {
+  if (year !== 2027) return []
+  const rowOccurrences = new Map()
+  for (const row of parsedRows.filter(Boolean)) {
+    const key = pendingTradeshowIdentity(row)
+    rowOccurrences.set(key, (rowOccurrences.get(key) || 0) + 1)
+  }
+  const imports = new Map()
+  for (const item of yearDocs) {
+    if (item.source !== 'google-sheet') continue
+    const key = pendingTradeshowIdentity(item)
+    imports.set(key, [...(imports.get(key) || []), item])
+  }
+  return parsedRows.filter(row => row && isPending2027Status(row.status, year)).flatMap(row => {
+    const key = pendingTradeshowIdentity(row)
+    const matches = imports.get(key) || []
+    return rowOccurrences.get(key) === 1 && matches.length === 1 ? matches : []
+  })
+}
+
 // 「網站有、但 Sheet 已經沒有」的秀展：Sheet 上改了名稱、或整列刪掉後，網站上舊的那筆會一直留著
 // (同步只新增與更新、不刪除，避免誤刪還掛著負責人指派的資料)，結果「已報名場次」比 Sheet 多。
 // 這裡用跟同步一樣的比對方式(名稱完全相同)找出這些舊資料，同步時標上 sheetMissing，
@@ -1560,18 +1591,18 @@ export function findRenameCandidate(data, yearDocs, sheetNames, claimedIds = new
 //
 // 每筆更新一律用 { merge: true }，只寫入 Sheet 有提供的欄位，assignments/artworkDone/
 // boothSize 等 App 專屬欄位完全不會被這裡的寫入動到。
-export const syncTradeshowsFromSheet = onSchedule(
-  { schedule: '*/30 * * * *', timeZone: 'Asia/Taipei', region: 'asia-east1' },
-  async () => {
-    const currentYear = Number(taipeiTodayStr().slice(0, 4)) // 年度以台北時間為準(跨年夜 UTC 與台北差一天)
+export async function runScheduledTradeshowSheetSync(firestoreDb, {
+  fetchFn = fetch,
+  currentYear = Number(taipeiTodayStr().slice(0, 4)),
+} = {}) {
     const years = [currentYear - 1, currentYear, currentYear + 1]
-    let created = 0, updated = 0, skippedRows = 0
+    let created = 0, updated = 0, skippedRows = 0, pendingRows = 0, hiddenPending = 0
 
     for (const year of years) {
       const tabName = `TS Attend ${year}`
       let csvText
       try {
-        const res = await fetch(tradeshowSheetCsvUrl(tabName))
+        const res = await fetchFn(tradeshowSheetCsvUrl(tabName))
         if (!res.ok) {
           logger.warn(`秀展 Sheet 分頁讀取失敗：${tabName}`, { status: res.status })
           continue
@@ -1591,9 +1622,15 @@ export const syncTradeshowsFromSheet = onSchedule(
       // 先把整頁解析完：sheetNames 是這個分頁(年份)在 Sheet 上的所有秀展名稱，用來找出網站上多出來的舊資料，也用來辨識改名
       const parsedRows = rows.slice(1).map((cells) => mapSheetRowToProject(cells, year))
       const sheetNames = new Set(parsedRows.filter(Boolean).map((d) => d.name))
+      // 尚無日期的評估列不能安全對到已匯入資料；保留它的名稱，避免被當成已從 Sheet 刪除。
+      const pendingNames = new Set(rows.slice(1)
+        .filter(cells => isPending2027Status(cells[1], year))
+        .map(cells => cleanCell(cells[0])).filter(Boolean))
+      for (const name of pendingNames) sheetNames.add(name)
+      const projects = firestoreDb.collection('projects')
       let yearDocs = []
       try {
-        const yearSnap = await db.collection('projects').where('type', '==', 'tradeshow').where('year', '==', year).get()
+        const yearSnap = await projects.where('type', '==', 'tradeshow').where('year', '==', year).get()
         yearDocs = yearSnap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
       } catch (e) {
         // 讀不到既有資料就沒辦法判斷哪些已經存在，硬寫會重複新增，所以這一頁這一輪整個略過，下一輪再試
@@ -1602,24 +1639,41 @@ export const syncTradeshowsFromSheet = onSchedule(
       }
       const dupNames = duplicateNameSet(parsedRows) // Sheet 這一頁名稱重複的列(同一個展在不同城市各辦一場)
       const claimedIds = new Set() // 這一輪已經對應到(更新或新增)的文件 id
+      const pendingImports = matchPending2027Imports(parsedRows, yearDocs, year)
+      const pendingIds = new Set(pendingImports.map(item => item.id))
+      for (const existing of pendingImports) {
+        if (existing.sheetPending === true) continue
+        try {
+          await existing.ref.update({ sheetPending: true })
+          hiddenPending++
+        } catch (e) {
+          logger.error('標記尚未核准的秀展失敗：' + existing.name, e.message)
+        }
+      }
       for (const data of parsedRows) {
         if (!data) { skippedRows++; continue }
+        if (isPending2027Status(data.status, year)) { pendingRows++; continue }
         try {
-          const existing = pickExistingDoc(data, yearDocs, dupNames, claimedIds)
+          // 同一天的同名核准場次不能認領另一分公司的待評估場次。
+          const availableDocs = pendingNames.has(data.name) ? yearDocs.filter(item =>
+            !pendingIds.has(item.id) && (item.name !== data.name || item.office === data.office)) : yearDocs
+          const existing = pickExistingDoc(data, availableDocs, dupNames, claimedIds)
           if (existing) {
             claimedIds.add(existing.id)
-            await existing.ref.set(data, { merge: true })
+            const restore = year === 2027 && existing.source === 'google-sheet' && existing.sheetPending === true
+            await existing.ref.set(restore ? { ...data, sheetPending: false } : data, { merge: true })
             updated++
           } else {
             const renamed = findRenameCandidate(data, yearDocs, sheetNames, claimedIds)
             if (renamed) {
               claimedIds.add(renamed.id)
-              await renamed.ref.set(data, { merge: true })
+              const restore = year === 2027 && renamed.source === 'google-sheet' && renamed.sheetPending === true
+              await renamed.ref.set(restore ? { ...data, sheetPending: false } : data, { merge: true })
               logger.info('秀展同步：Sheet 上改了名稱，沿用原本那一筆(保留指派)', { id: renamed.id, from: renamed.name, to: data.name })
               updated++
               continue
             }
-            const addedRef = await db.collection('projects').add({
+            const addedRef = await projects.add({
               ...data,
               assignments: [],
               status: data.status || '提案通過',
@@ -1636,12 +1690,15 @@ export const syncTradeshowsFromSheet = onSchedule(
 
       // 標記「網站有、Sheet 已經沒有」的舊資料(只標記、不刪除)。Sheet 這一頁一筆都沒解析出來(抓取異常、
       // 表頭錯亂)時整段略過，避免把全部資料都誤標成已移除；Sheet 補回來之後下一輪會自動取消標記。
-      if (sheetNames.size > 0) {
+      if (parsedRows.some(Boolean)) {
         try {
-          const snap = await db.collection('projects').where('type', '==', 'tradeshow').where('year', '==', year).get()
+          const snap = await projects.where('type', '==', 'tradeshow').where('year', '==', year).get()
           const yearDocs = snap.docs.map((d) => ({ id: d.id, ref: d.ref, ...d.data() }))
-          const orphanIds = new Set(findSheetOrphans(yearDocs, sheetNames, { dupNames, touchedIds: claimedIds }).map((d) => d.id))
+          const orphanIds = new Set(findSheetOrphans(yearDocs, sheetNames, { dupNames, touchedIds: claimedIds })
+            .filter(d => !pendingNames.has(d.name) || claimedIds.has(d.id))
+            .map(d => d.id))
           for (const d of yearDocs) {
+            if (pendingNames.has(d.name) && !claimedIds.has(d.id)) continue
             const isOrphan = orphanIds.has(d.id)
             if (isOrphan !== !!d.sheetMissing) await d.ref.set({ sheetMissing: isOrphan }, { merge: true })
           }
@@ -1657,8 +1714,14 @@ export const syncTradeshowsFromSheet = onSchedule(
       }
     }
 
-    logger.info('秀展 Google Sheet 同步完成', { created, updated, skippedRows })
-  }
+    const summary = { created, updated, skippedRows, pendingRows, hiddenPending }
+    logger.info('秀展 Google Sheet 同步完成', summary)
+    return summary
+}
+
+export const syncTradeshowsFromSheet = onSchedule(
+  { schedule: '*/30 * * * *', timeZone: 'Asia/Taipei', region: 'asia-east1' },
+  async () => { await runScheduledTradeshowSheetSync(db) },
 )
 
 // ── 3D 頭像中繼 ──────────────────────────────────────────────────────────────
