@@ -16,7 +16,124 @@ import {
   findRenameCandidate,
   duplicateNameSet,
   pickExistingDoc,
+  runScheduledTradeshowSheetSync,
 } from '../index.js'
+
+const SHEET_HEADER = '"","Status","Date","Office","Location","Show Type"'
+function testSheet(tabs) {
+  return async (url) => {
+    const year = Number(new URL(url).searchParams.get('sheet')?.match(/\d{4}$/)?.[0])
+    if (!tabs[year]) return { ok: false, status: 404 }
+    return { ok: true, text: async () => [SHEET_HEADER, ...tabs[year]].join('\n') }
+  }
+}
+
+function testProjects(docs = {}) {
+  const values = new Map(Object.entries(structuredClone(docs)))
+  const writes = []
+  function snapshot(id, value) {
+    const ref = {
+      async set(data, options) {
+        assert.equal(options.merge, true)
+        writes.push({ id, data })
+        values.set(id, { ...values.get(id), ...data })
+      },
+      async update(data) {
+        assert.ok(values.has(id))
+        await ref.set(data, { merge: true })
+      },
+    }
+    return { id, ref, data: () => structuredClone(value) }
+  }
+  const query = (filters = []) => ({
+    where(key, op, value) {
+      assert.equal(op, '==')
+      return query([...filters, [key, value]])
+    },
+    async get() {
+      return { docs: [...values].filter(([, data]) => filters.every(([key, value]) => data[key] === value))
+        .map(([id, data]) => snapshot(id, data)) }
+    },
+    async add(data) {
+      const id = `created-${writes.length}`
+      values.set(id, data)
+      writes.push({ id, data })
+      return { id }
+    },
+  })
+  return { values, writes, collection: name => {
+    assert.equal(name, 'projects')
+    return query()
+  } }
+}
+
+const sheetRow = (name, status, date, office = 'JP') =>
+  `"${name}","${status}","${date}","${office}","Tokyo","Retail"`
+function oldImport(name, date = '03-10', office = 'JP', year = 2027) {
+  return {
+    name, type: 'tradeshow', year, office, source: 'google-sheet', status: '提案通過',
+    startDate: `${year}-${date}`, endDate: `${year}-${date}`,
+    assignments: [{ personId: 'assigned-1', role: 'designer' }], artworkDone: true,
+  }
+}
+
+test('排程同步：2027 空白或評估中不新增；明確狀態與其他年度維持原行為', async () => {
+  const fakeDb = testProjects()
+  const summary = await runScheduledTradeshowSheetSync(fakeDb, { currentYear: 2026, fetchFn: testSheet({
+    2026: [sheetRow('2026 舊規則', '', '3/10')],
+    2027: [
+      sheetRow('未填', '   ', '3/10'), sheetRow('在評估', '評估中', '3/11'),
+      sheetRow('已通過', '提案通過', '3/12'), sheetRow('英文核准', 'PR Approved', '3/13'),
+    ],
+  }) })
+  assert.equal(summary.pendingRows, 2)
+  assert.deepEqual([...fakeDb.values.values()].map(({ name, status }) => [name, status]), [
+    ['2026 舊規則', '提案通過'], ['已通過', '提案通過'], ['英文核准', 'PR Approved'],
+  ])
+})
+
+test('已匯入的 2027 場次只加可逆標記；重跑不重寫，後續核准沿用原筆與指派', async () => {
+  const original = oldImport('同一場')
+  const fakeDb = testProjects({ original })
+  const sync = async (status) => runScheduledTradeshowSheetSync(fakeDb, {
+    currentYear: 2026, fetchFn: testSheet({ 2027: [sheetRow('同一場', status, '3/10')] }),
+  })
+  assert.equal((await sync('')).hiddenPending, 1)
+  assert.deepEqual(fakeDb.values.get('original'), { ...original, sheetPending: true })
+  assert.deepEqual(fakeDb.writes, [{ id: 'original', data: { sheetPending: true } }])
+  assert.equal((await sync('評估中')).hiddenPending, 0)
+  assert.equal(fakeDb.writes.length, 1)
+  const approved = await sync('PR Approved')
+  assert.equal(approved.created, 0)
+  assert.equal(fakeDb.values.size, 1)
+  assert.equal(fakeDb.values.get('original').status, 'PR Approved')
+  assert.equal(fakeDb.values.get('original').sheetPending, false)
+  assert.deepEqual(fakeDb.values.get('original').assignments, original.assignments)
+  assert.equal(fakeDb.values.get('original').artworkDone, true)
+})
+
+test('同名同日但不同辦公室、手動建立或無法唯一對上的資料不會誤標', async () => {
+  const jp = oldImport('同名')
+  const uk = oldImport('同名', '03-10', 'UK')
+  const manual = { ...oldImport('手動建立'), source: 'manual' }
+  const unclear = oldImport('兩筆不明')
+  const noDate = oldImport('現在沒日期')
+  const fakeDb = testProjects({ jp, uk, manual, unclearA: unclear, unclearB: unclear, noDate })
+  await runScheduledTradeshowSheetSync(fakeDb, { currentYear: 2026, fetchFn: testSheet({
+    2027: [
+      sheetRow('同名', '評估中', '3/10'), sheetRow('同名', '提案通過', '3/10', 'UK'),
+      sheetRow('手動建立', '', '3/10'), sheetRow('兩筆不明', '', '3/10'), sheetRow('現在沒日期', '', ''),
+    ],
+  }) })
+  assert.deepEqual(fakeDb.values.get('jp'), { ...jp, sheetPending: true })
+  assert.equal(fakeDb.values.get('uk').sheetPending, undefined)
+  assert.equal(fakeDb.values.get('uk').office, 'UK')
+  assert.deepEqual(fakeDb.values.get('uk').assignments, uk.assignments)
+  for (const [id, expected] of Object.entries({ manual, unclearA: unclear, unclearB: unclear, noDate })) {
+    assert.deepEqual(fakeDb.values.get(id), expected)
+  }
+  assert.equal(fakeDb.values.size, 6)
+})
 
 test('parseCsv：一般欄位用逗號分隔，欄位內含逗號用引號包住不會被拆開', () => {
   const rows = parseCsv('a,b,c\n"6,300,000",x,y')

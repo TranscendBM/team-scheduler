@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import Icon from '../components/Icon'
+import TradeshowYearComparison from '../components/TradeshowYearComparison'
 import { collection, onSnapshot, doc, setDoc, updateDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { useAuth } from '../contexts/AuthContext'
@@ -7,7 +8,7 @@ import { OFFICE_ORDER, sortByOfficeOrder } from '../utils/officeCurrency'
 import { perBoothRentByOffice } from '../utils/boothCost'
 import { copyTable } from '../utils/tableCopy'
 import { dateStr } from '../utils/requestUrgency'
-import { defaultAnalysisYear, isSheetRemoved, boothFormatByOffice, boothSizeByOffice, costByOffice, officesOfRegions, monthlyCounts, filterByOffices } from '../utils/tradeshowStats'
+import { defaultAnalysisYear, isSheetPending, isSheetRemoved, boothFormatByOffice, boothSizeByOffice, costByOffice, officesOfRegions, monthlyCounts, filterByOffices, tradeshowYearTarget } from '../utils/tradeshowStats'
 import { REGIONS, resolveRegionPlanners, plannerNames, regionKeyOfOffice } from '../utils/regionPlanners'
 
 const MONTH_LABELS = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']
@@ -21,6 +22,7 @@ const fmtUSD = (n) => `$${Math.round(n).toLocaleString()}`
 // 頁面導覽列：[區塊 id, 顯示名稱]。之後新增圖表區塊時，在這裡加一筆、區塊加上對應 id 即可
 const SECTIONS = [
   ['sec-overview', '總覽'],
+  ['sec-year-comparison', '跨年度比較'],
   ['sec-targets', '目標達成'],
   ['sec-months', '月份分布'],
   ['sec-region-cost', '地區費用'],
@@ -163,7 +165,7 @@ export default function TradeshowAnalysisPage() {
 
   useEffect(() => {
     const u1 = onSnapshot(collection(db, 'projects'), snap =>
-      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'tradeshow')))
+      setProjects(snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.type === 'tradeshow' && !isSheetPending(p))))
     const u2 = onSnapshot(collection(db, 'people'), snap =>
       setPeople(snap.docs.map(d => ({ id: d.id, ...d.data() }))))
     // 地區 → Planner 對應(在「負責人與設計師管理」設定，每年可不同)
@@ -182,9 +184,7 @@ export default function TradeshowAnalysisPage() {
   const yearTarget = targetsDoc[String(year)]
   const legacyTarget = typeof yearTarget === 'number' ? yearTarget : null
   const targetByOffice = (yearTarget && typeof yearTarget === 'object') ? yearTarget : {}
-  const target = legacyTarget !== null ? legacyTarget
-    : Object.keys(targetByOffice).length > 0 ? Object.values(targetByOffice).reduce((a, b) => a + (Number(b) || 0), 0)
-    : null
+  const target = tradeshowYearTarget(yearTarget)
 
   // 年份按鈕：有秀展或有設目標的年度，再多給「最後一年的下一年」方便先設定下一年的目標
   const years = [...new Set([
@@ -424,12 +424,12 @@ export default function TradeshowAnalysisPage() {
 
   return (
     <div>
-      <nav className="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-gray-200" aria-label="頁面導覽">
+      <nav className="sticky top-0 z-20 w-full bg-white/95 backdrop-blur border-b border-gray-200" aria-label="頁面導覽">
         <div className="px-4 sm:px-8 py-2 flex items-center gap-1.5 overflow-x-auto">
           <span className="text-xs text-gray-500 shrink-0 mr-1">跳到</span>
           {sections.map(([id, label]) => (
             <button key={id} onClick={() => goTo(id)}
-              className={`text-xs px-2.5 py-1 rounded-full whitespace-nowrap transition-colors ${
+              className={`shrink-0 text-xs px-2.5 py-1 rounded-full whitespace-nowrap transition-colors ${
                 activeSec === id ? 'bg-indigo-600 text-white' : 'text-gray-600 hover:bg-gray-100'
               }`}>
               {label}
@@ -437,10 +437,10 @@ export default function TradeshowAnalysisPage() {
           ))}
         </div>
       </nav>
-    <div className="p-4 sm:p-8">
-      <div id="sec-overview" className="scroll-mt-14 flex items-center justify-between mb-1">
+    <div className="mx-auto max-w-7xl p-4 sm:p-8">
+      <div id="sec-overview" className="scroll-mt-14 flex flex-wrap items-center justify-between gap-2 mb-1">
         <h1 className="text-2xl font-bold text-gray-800">秀展預算分析</h1>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {years.map(y => (
             <button key={y} onClick={() => setYear(y)}
               className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${
@@ -487,6 +487,8 @@ export default function TradeshowAnalysisPage() {
           <p className="text-xs text-gray-500 mt-2">僅計入已有預算資料的場次</p>
         </div>
       </div>
+
+      <TradeshowYearComparison year={year} projects={projects} targets={targetsDoc} />
 
       {/* 各分公司目標達成率 */}
       <div id="sec-targets" className="scroll-mt-14 bg-white rounded-xl border border-gray-200 p-5 mb-6">

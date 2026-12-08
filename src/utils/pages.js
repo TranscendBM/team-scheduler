@@ -1,7 +1,6 @@
 // 可設定權限的頁面清單（集中管理）。
 // manager 永遠全部可見；矩陣只調 designer / planner。
-// requester(他部門申請人，不是組員，只發稿)：不在矩陣內，只有下面三頁(我的儀表板、提交需求、我的需求)
-// 在 defaults 裡明確寫 requester: true，其餘頁面沒寫就是不可見(canAccess 對沒列出的角色回傳 false)。
+// requester 不在矩陣內；只有 defaults 或固定角色清單明確開放的頁面可用。
 // defaults：settings/permissions 尚未設定時的預設可見角色。
 // fixed: 'manager' — 此頁固定僅 manager 可用，不可透過權限矩陣調整。
 //   原因：這類頁面的 Firestore 查詢（如未過濾條件的 collection(db,'requests') 全表讀取）
@@ -20,6 +19,7 @@ export const GROUPS = [
 export const PAGES = [
   // ── 總覽：個人儀表板（登入時的重點資訊）+ 甘特圖（planner/設計師工作排程）──
   { key: 'my-dashboard', path: '/dashboard-me', label: '我的儀表板', group: 'overview', defaults: { designer: true, planner: true, requester: true } },
+  { key: 'business-contacts', path: '/business-contacts', label: '業務聯絡簿', group: 'overview', fixedRoles: ['manager', 'designer', 'planner', 'requester'] },
   // 部門工作室：全部組員的角色、近期工作與專案紀念章(設計師、Planner 預設可見；他部門申請人看不到)
   // manager 專用：判斷團隊人力狀況，且非 manager 角色讀 requests 全表本來就會被 Firestore 規則整體拒絕（見檔頭說明）
   { key: 'gantt', path: '/gantt', label: '甘特圖', group: 'overview', fixed: 'manager' },
@@ -69,6 +69,7 @@ export function canAccess(perms, pageKey, role) {
   const page = PAGE_BY_KEY[pageKey]
   if (!page) return false
   if (page.fixed) return role === page.fixed
+  if (page.fixedRoles) return page.fixedRoles.includes(role)
   if (role === 'manager') return true
   const override = perms?.[pageKey]?.[role]
   if (typeof override === 'boolean') return override
@@ -76,4 +77,4 @@ export function canAccess(perms, pageKey, role) {
 }
 
 // 可在權限矩陣中調整的頁面（排除 fixed）
-export const ADJUSTABLE_PAGES = PAGES.filter(p => !p.fixed)
+export const ADJUSTABLE_PAGES = PAGES.filter(p => !p.fixed && !p.fixedRoles)
