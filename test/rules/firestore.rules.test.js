@@ -70,6 +70,80 @@ async function seedRequest(id, data) {
   })
 }
 
+describe('業務聯絡簿', () => {
+  const overseas = { office: 'LA', kind: 'general-manager', name: 'LA 總經理', email: 'manager-la@example.com', departments: [] }
+  const taiwan = { office: 'TW', kind: 'marketing-group', name: '台灣行銷', email: 'marketing@example.com', departments: ['SD1', 'SD3'] }
+  const overseasId = 'LA-general-manager-1'
+  const taiwanId = 'TW-Abcdefghijklmnopqrst'
+  const contact = (db, id = overseasId) => doc(db, 'businessContacts', id)
+
+  it('主管可新增、編輯及移除海外與台灣聯絡資料', async () => {
+    const db = dbAs(MANAGER)
+    await assertSucceeds(setDoc(contact(db), overseas))
+    await assertSucceeds(setDoc(contact(db, taiwanId), taiwan))
+    await assertSucceeds(updateDoc(contact(db), { email: 'new-la@example.com' }))
+    await assertFails(updateDoc(contact(db, taiwanId), { extra: [] }))
+    await assertSucceeds(updateDoc(contact(db, taiwanId), { departments: [] }))
+    await assertSucceeds(deleteDoc(contact(db)))
+  })
+
+  it('台灣五位處長與兩位總經理各只允許既定 ID，既有群組仍可讀寫', async () => {
+    const db = dbAs(MANAGER)
+    await assertSucceeds(setDoc(contact(db, taiwanId), taiwan))
+    for (const department of ['SD1', 'SD2', 'SD3', 'SD4', 'SD5']) {
+      const director = { ...taiwan, kind: 'department-director', departments: [department] }
+      await assertSucceeds(setDoc(contact(db, `TW-${department}-director`), director))
+    }
+    for (const kind of ['general-manager', 'deputy-general-manager']) {
+      const executive = { ...taiwan, kind, departments: [] }
+      await assertSucceeds(setDoc(contact(db, `TW-${kind}-1`), executive))
+      await assertFails(setDoc(contact(db, `TW-${kind}-2`), executive))
+    }
+    await assertFails(updateDoc(contact(db, 'TW-SD1-director'), { departments: ['SD2'] }))
+    await assertFails(updateDoc(contact(db, 'TW-SD1-director'), { departments: [] }))
+    await assertFails(updateDoc(contact(db, 'TW-SD1-director'), { departments: ['SD1', 'SD2'] }))
+    await assertSucceeds(updateDoc(contact(db, 'TW-SD1-director'), { email: 'sd1@example.com' }))
+    await assertSucceeds(getDoc(contact(dbAs(DESIGNER_A), 'TW-SD1-director')))
+    await assertFails(updateDoc(contact(dbAs(DESIGNER_A), 'TW-SD1-director'), { email: 'unallowed@example.com' }))
+    await assertSucceeds(updateDoc(contact(db, taiwanId), { email: 'marketing-group@example.com' }))
+    await assertSucceeds(getDoc(contact(dbAs(PLANNER_SD1), taiwanId)))
+  })
+
+  it('白名單的設計師、Planner 和他部門申請人可瀏覽，但不可維護', async () => {
+    const requester = 'contacts-requester@example.com'
+    await testEnv.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'users', requester), { role: 'requester', active: true })
+    })
+    await assertSucceeds(setDoc(contact(dbAs(MANAGER)), overseas))
+    for (const email of [DESIGNER_A, PLANNER_SD1, requester]) {
+      const db = dbAs(email)
+      await assertSucceeds(getDocs(collection(db, 'businessContacts')))
+      await assertFails(setDoc(contact(db, taiwanId), taiwan))
+      await assertFails(updateDoc(contact(db), { email: 'other@example.com' }))
+      await assertFails(deleteDoc(contact(db)))
+    }
+  })
+
+  it('未登入、非白名單與停用帳號一律不能讀寫', async () => {
+    for (const db of [dbAnon(), dbAs(STRANGER), dbAs(DEACTIVATED)]) {
+      await assertFails(getDocs(collection(db, 'businessContacts')))
+      await assertFails(setDoc(contact(db), overseas))
+    }
+  })
+
+  it('規則拒絕超出名額、不合法類別、額外欄位、不合法信箱與部門', async () => {
+    const db = dbAs(MANAGER)
+    await assertFails(setDoc(contact(db, 'LA-general-manager-2'), overseas))
+    await assertFails(setDoc(contact(db, 'LA-marketing-contact-4'), { ...overseas, kind: 'marketing-contact' }))
+    await assertFails(setDoc(contact(db, 'LA-sales-group-3'), { ...overseas, kind: 'sales-group' }))
+    await assertFails(setDoc(contact(db, taiwanId), { ...taiwan, kind: 'general-manager' }))
+    await assertFails(setDoc(contact(db, taiwanId), { ...taiwan, departments: ['SD6'] }))
+    await assertFails(setDoc(contact(db, taiwanId), { ...taiwan, departments: ['SD1', 'SD1'] }))
+    await assertFails(setDoc(contact(db, taiwanId), { ...taiwan, extra: 'x' }))
+    await assertFails(setDoc(contact(db), { ...overseas, email: 'a@example.com,b@example.com' }))
+  })
+})
+
 describe('whitelisted() — 白名單與停用帳號', () => {
   it('未登入不能讀 requests', async () => {
     await seedRequest('r1', { submittedBy: PLANNER_SD1, region: 'SD1', status: 'pending', projectName: 'x' })

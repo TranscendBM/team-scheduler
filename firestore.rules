@@ -297,6 +297,32 @@ service cloud.firestore {
     //   不再讓「隱藏按鈕」變成唯一防線）
     match /projects/{id}     { allow read: if isTeam(); allow write: if isManager(); }
     match /people/{id}       { allow read: if isTeam(); allow write: if isManager(); }
+    match /businessContacts/{id} {
+      function validContact(d) {
+        return d.keys().hasOnly(['office', 'kind', 'name', 'email', 'departments'])
+          && d.name is string && d.name.size() > 0 && d.name.size() <= 100
+          && d.email is string && d.email.size() <= 254 && d.email.matches('^[^\\s@,;]+@[^\\s@,;]+[.][^\\s@,;]+$')
+          && d.departments is list && d.departments.size() <= 5
+          && d.departments.hasOnly(['SD1', 'SD2', 'SD3', 'SD4', 'SD5'])
+          && d.departments.toSet().size() == d.departments.size()
+          && (
+            (d.office == 'TW' && (
+              (d.kind in ['sales-group', 'marketing-group'] && id.matches('^TW-[A-Za-z0-9]{20}$'))
+              || (d.kind in ['general-manager', 'deputy-general-manager'] && d.departments.size() == 0
+                && id == 'TW-' + d.kind + '-1')
+              || (d.kind == 'department-director' && d.departments.size() == 1 && id == 'TW-' + d.departments[0] + '-director')
+            ))
+            || (d.office in ['LA', 'MD', 'GM', 'NL', 'UK', 'JP', 'KR', 'BJ', 'SH', 'SZ', 'HK']
+              && d.departments.size() == 0
+              && ((d.kind == 'general-manager' && id == d.office + '-general-manager-1')
+                || (d.kind == 'marketing-contact' && id.matches('^' + d.office + '-marketing-contact-[1-3]$'))
+                || (d.kind == 'sales-group' && id.matches('^' + d.office + '-sales-group-[1-2]$'))))
+          );
+      }
+      allow read: if whitelisted() && role() in ['manager', 'designer', 'planner', 'requester'];
+      allow create, update: if isManager() && validContact(request.resource.data);
+      allow delete: if isManager();
+    }
     match /leaves/{id}       { allow read: if isTeam(); allow write: if isManager(); }
     match /outings/{id}      { allow read: if isTeam(); allow write: if isManager(); }
 
