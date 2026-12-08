@@ -612,6 +612,11 @@ function getMailer() {
 // requestId 是這封信要通知的那筆需求的文件 id(呼叫端一律傳 event.params.id)，
 // 用來確認每個附件的網址/storagePath 精確屬於「這筆」需求，不是隨便一個合法的
 // Firebase Storage 網址就產生連結(見 safeAttachmentUrlForRequest)。
+//
+// 版面規則(主管指定)：內文字級 12 級(= 12pt，Outlook 字級選單的 12)；專案名稱加粗；
+// 「審核備註」「注意事項」有內容時，在表格上方用醒目的橘色框單獨提示(表格裡不再重複)，沒內容就維持表格內的「（無）」。
+const MAIL_BODY_SIZE = '12pt'
+
 export function buildHtml(r, requestId) {
   const docTypes = (r.docTypes || []).join('、')
   // 指派設計師署名：優先用 assignedDesignersNames(跟 assignedDesigners 同長度、同順序的
@@ -620,49 +625,59 @@ export function buildHtml(r, requestId) {
   const designerNames = (r.assignedDesignersNames?.length ? r.assignedDesignersNames : (r.assignedDesigners || []))
     .filter(Boolean)
     .join('、')
+  // 審核備註 / 注意事項：有內容(去掉空白後非空)才顯示在上方的提示框；沒內容時表格裡仍列「（無）」
+  const noteOf = (v) => (typeof v === 'string' ? v : '').trim()
+  const callouts = [['審核備註', noteOf(r.reviewNote)], ['注意事項', noteOf(r.comment)]].filter(([, v]) => v)
+  const calloutHtml = callouts.map(([k, v]) => `
+    <div style="background:#fff7ed;border:2px solid #f97316;border-left:8px solid #ea580c;padding:12px 16px;border-radius:8px;margin-bottom:14px">
+      <p style="font-family:${FONT};margin:0 0 6px;font-size:${MAIL_BODY_SIZE};font-weight:700;color:#c2410c">⚠️ ${escapeHtml(k)}（請務必留意）</p>
+      <p style="font-family:${FONT};margin:0;font-size:${MAIL_BODY_SIZE};font-weight:700;color:#7c2d12;white-space:pre-wrap">${escapeHtml(v)}</p>
+    </div>`).join('')
   // 需求簡述裡的網址要能點擊，其餘欄位都是純文字 escapeHtml 就好；用 { html } 包一層
   // 標記「這欄已經是安全的 HTML，不要再 escapeHtml 一次」，下面 tr 那段依此分流。
+  // 第三個元素 true = 該欄的值加粗(專案名稱)。
   const rows = [
-    ['專案名稱', r.projectName || r.title || ''],
+    ['專案名稱', r.projectName || r.title || '', true],
     ['地區', r.region || ''],
     ['稿件類型', docTypes],
     ['交期', r.dueDate || '未指定'],
     ['急件', r.urgent ? '🔥 是' : '否'],
     ['指派設計師', designerNames || '（尚未指派）'],
     ['需求簡述', r.description ? { html: linkifyHtml(r.description) } : '（無）'],
-    ['審核備註', r.reviewNote || '（無）'],
-    ['注意事項', r.comment || '（無）'],
+    noteOf(r.reviewNote) ? null : ['審核備註', '（無）'],
+    noteOf(r.comment) ? null : ['注意事項', '（無）'],
     ['提交人', r.submittedByName || r.submittedBy || ''],
-  ]
-  const tr = rows.map(([k, v], i) => {
+  ].filter(Boolean)
+  const tr = rows.map(([k, v, bold], i) => {
     const cellHtml = (v && typeof v === 'object' && 'html' in v) ? v.html : escapeHtml(v)
     return `<tr style="background:${i % 2 ? '#f9fafb' : '#fff'}">
-       <td style="font-family:${FONT};padding:8px 12px;color:#6b7280;width:32%;vertical-align:top;font-size:13px">${escapeHtml(k)}</td>
-       <td style="font-family:${FONT};padding:8px 12px;font-weight:500;white-space:pre-wrap;font-size:13px">${cellHtml}</td>
+       <td style="font-family:${FONT};padding:8px 12px;color:#6b7280;width:28%;vertical-align:top;font-size:${MAIL_BODY_SIZE}">${escapeHtml(k)}</td>
+       <td style="font-family:${FONT};padding:8px 12px;font-weight:${bold ? 700 : 500};white-space:pre-wrap;font-size:${MAIL_BODY_SIZE}">${cellHtml}</td>
      </tr>`
   }).join('')
   const atts = (r.attachments || [])
   const attHtml = atts.length
     ? `<div style="margin-top:16px">
-         <p style="font-family:${FONT};font-size:13px;color:#6b7280;margin:0 0 6px">附件</p>
+         <p style="font-family:${FONT};font-size:${MAIL_BODY_SIZE};color:#6b7280;margin:0 0 6px">附件</p>
          ${atts.map(a => {
            const label = `📄 ${escapeHtml(a.name)}`
            const safeUrl = safeAttachmentUrlForRequest(a, requestId)
            return safeUrl
-             ? `<a href="${escapeHtml(safeUrl)}" style="font-family:${FONT};display:inline-block;margin:0 6px 6px 0;background:#f3f4f6;color:#374151;text-decoration:none;padding:6px 12px;border-radius:6px;font-size:12px">${label}</a>`
-             : `<span style="font-family:${FONT};display:inline-block;margin:0 6px 6px 0;background:#f3f4f6;color:#9ca3af;padding:6px 12px;border-radius:6px;font-size:12px">${label}（連結無效）</span>`
+             ? `<a href="${escapeHtml(safeUrl)}" style="font-family:${FONT};display:inline-block;margin:0 6px 6px 0;background:#f3f4f6;color:#374151;text-decoration:none;padding:6px 12px;border-radius:6px;font-size:${MAIL_BODY_SIZE}">${label}</a>`
+             : `<span style="font-family:${FONT};display:inline-block;margin:0 6px 6px 0;background:#f3f4f6;color:#9ca3af;padding:6px 12px;border-radius:6px;font-size:${MAIL_BODY_SIZE}">${label}（連結無效）</span>`
          }).join('')}
        </div>`
     : ''
   return `
-  <div style="font-family:${FONT};color:#1f2937;max-width:560px;margin:auto;padding:24px">
+  <div style="font-family:${FONT};color:#1f2937;max-width:640px;margin:auto;padding:24px">
     <div style="background:#eff6ff;border-left:4px solid #3b82f6;padding:14px 18px;border-radius:8px;margin-bottom:18px">
-      <h2 style="font-family:${FONT};margin:0 0 4px;font-size:17px">📌 新設計任務已發稿</h2>
-      <p style="font-family:${FONT};margin:0;color:#6b7280;font-size:13px">你被指派了一項設計需求，詳情如下</p>
+      <h2 style="font-family:${FONT};margin:0 0 4px;font-size:15pt">📌 新設計任務已發稿</h2>
+      <p style="font-family:${FONT};margin:0;color:#6b7280;font-size:${MAIL_BODY_SIZE}">你被指派了一項設計需求，詳情如下</p>
     </div>
-    <table style="font-family:${FONT};width:100%;border-collapse:collapse;font-size:13px;border:1px solid #f0f0f0;border-radius:8px;overflow:hidden">${tr}</table>
+    ${calloutHtml}
+    <table style="font-family:${FONT};width:100%;border-collapse:collapse;font-size:${MAIL_BODY_SIZE};border:1px solid #f0f0f0;border-radius:8px;overflow:hidden">${tr}</table>
     ${attHtml}
-    <a href="${SITE}/#/requests" style="font-family:${FONT};display:inline-block;margin-top:20px;background:#2563eb;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-size:14px">前往需求總表 →</a>
+    <a href="${SITE}/#/requests" style="font-family:${FONT};display:inline-block;margin-top:20px;background:#2563eb;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-size:${MAIL_BODY_SIZE}">前往需求總表 →</a>
     <p style="font-family:${FONT};color:#9ca3af;font-size:12px;margin-top:24px">此信由 Team Scheduler 於需求核准發稿時自動寄出。</p>
     ${LOGO_HTML}
   </div>`

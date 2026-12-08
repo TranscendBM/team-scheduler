@@ -81,11 +81,69 @@ test('buildHtml：所有文字元素都明寫微軟正黑體字型，不是只�
   }
 })
 
+// pt 換算成 px(1pt = 4/3 px)，讓 px 與 pt 兩種寫法都能檢查
+const fontSizesInPx = (html) => [...html.matchAll(/font-size:(\d+(?:\.\d+)?)(px|pt)/g)].map((m) => (m[2] === 'pt' ? Number(m[1]) * 4 / 3 : Number(m[1])))
+
 test('buildHtml：所有 font-size 都不小於 12px', () => {
   const html = buildHtml({ projectName: 'x' })
-  const sizes = [...html.matchAll(/font-size:(\d+)px/g)].map((m) => Number(m[1]))
+  const sizes = fontSizesInPx(html)
   assert.ok(sizes.length > 0)
   for (const size of sizes) assert.ok(size >= 12, `font-size 不應小於 12px，實際是 ${size}px`)
+})
+
+test('buildHtml：內文(表格、附件、按鈕、說明文字)字級都是 12 級(12pt)，只有標題更大、頁尾註記更小', () => {
+  const html = buildHtml({
+    projectName: 'x', reviewNote: '備註', comment: '注意',
+    attachments: [{ name: 'a.pdf', url: 'https://firebasestorage.googleapis.com/v0/b/team-scheduler-dc7ce.firebasestorage.app/o/attachments%2Fr1%2Fa.pdf?alt=media&token=t' }],
+  }, 'r1')
+  const sizes = [...html.matchAll(/font-size:([\d.]+(?:px|pt))/g)].map((m) => m[1])
+  const count = (s) => sizes.filter((x) => x === s).length
+  assert.deepEqual([...new Set(sizes)].sort(), ['12pt', '12px', '15pt'], '只允許 12pt 內文、15pt 標題、12px 頁尾註記')
+  assert.equal(count('15pt'), 1, '標題只有一個')
+  assert.equal(count('12px'), 1, '頁尾註記只有一個')
+  assert.ok(count('12pt') >= 8, '表格、附件、按鈕、備註提示都用 12pt')
+  // 表格每一格(標籤與內容)都明寫 12pt，不是只靠 table 繼承
+  const tds = html.match(/<td[^>]*style="[^"]*"/g) || []
+  assert.ok(tds.length > 0)
+  for (const td of tds) assert.ok(td.includes('font-size:12pt'), `表格儲存格應為 12pt: ${td}`)
+})
+
+test('buildHtml：專案名稱的內容加粗(其他欄位維持原本的字重)', () => {
+  const cellStyle = (html, text) => html.match(new RegExp(`<td[^>]*style="([^"]*)"[^>]*>${text}</td>`))?.[1]
+  const html = buildHtml({ projectName: 'BoldProject', region: 'RegionX' })
+  assert.match(cellStyle(html, 'BoldProject'), /font-weight:700/)
+  assert.match(cellStyle(html, 'RegionX'), /font-weight:500/)
+  // 沒有 projectName 時退回 title，一樣加粗
+  assert.match(cellStyle(buildHtml({ title: 'TitleOnly' }), 'TitleOnly'), /font-weight:700/)
+})
+
+test('buildHtml：有審核備註 / 注意事項時，在表格上方用醒目提示框顯示(粗體、橘色框、含⚠️)，表格裡不重複', () => {
+  const html = buildHtml({ projectName: 'x', reviewNote: '請先確認授權圖片', comment: '客戶要求 <b>不可用紅色</b>' })
+  const tableAt = html.indexOf('<table')
+  for (const [label, body] of [['審核備註', '請先確認授權圖片'], ['注意事項', '客戶要求 &lt;b&gt;不可用紅色&lt;/b&gt;']]) {
+    const labelAt = html.indexOf(`⚠️ ${label}（請務必留意）`)
+    assert.ok(labelAt > -1 && labelAt < tableAt, `${label} 提示框要出現在表格上方`)
+    assert.equal(html.split(body).length - 1, 1, `${label} 內容只出現一次(表格裡不重複)`)
+    const box = html.slice(html.lastIndexOf('<div', labelAt), html.indexOf('</div>', labelAt))
+    assert.match(box, /border:2px solid #f97316/)
+    assert.match(box, /font-weight:700/)
+    assert.ok(box.includes(body), `${label} 內容在提示框內`)
+  }
+  assert.ok(!html.includes('<b>不可用紅色</b>'), '提示框內容一樣要逸出')
+})
+
+test('buildHtml：只有其中一項有內容時只出現那一項的提示框，另一項在表格裡維持「（無）」；兩項都沒有(或只有空白)就沒有提示框', () => {
+  const onlyNote = buildHtml({ projectName: 'x', reviewNote: '只有審核備註', comment: '   ' })
+  assert.ok(onlyNote.includes('⚠️ 審核備註（請務必留意）'))
+  assert.ok(!onlyNote.includes('⚠️ 注意事項'))
+  assert.ok(/注意事項<\/td>\s*<td[^>]*>（無）<\/td>/.test(onlyNote), '沒內容的那一項在表格裡寫（無）')
+
+  for (const r of [{ projectName: 'x' }, { projectName: 'x', reviewNote: '  ', comment: '' }, { projectName: 'x', reviewNote: null, comment: undefined }]) {
+    const none = buildHtml(r)
+    assert.ok(!none.includes('⚠️'), '兩項都沒有時不出現提示框')
+    assert.ok(/審核備註<\/td>\s*<td[^>]*>（無）<\/td>/.test(none))
+    assert.ok(/注意事項<\/td>\s*<td[^>]*>（無）<\/td>/.test(none))
+  }
 })
 
 test('buildHtml：結尾會附上創見 logo(固定路徑的圖檔，不是會變動的 hash 路徑)', () => {
