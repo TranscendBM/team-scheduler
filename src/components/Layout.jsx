@@ -21,7 +21,7 @@ export default function Layout() {
   const { canAccess } = usePermissions()
   const { newCount, pendingCount } = useNotifications()
   const { pathname } = useLocation()
-  const wide = pathname.startsWith('/gantt')
+  const wide = pathname.startsWith('/gantt') || pathname.replace(/\/+$/, '') === '/tradeshow-analysis'
   const contactDirectory = pathname.replace(/\/+$/, '') === '/business-contacts'
   // 提交/編輯需求的入口收在「我的需求」，在那兩頁時選單仍停在「我的需求」
   const inRequestForm = /^\/request\/(new|edit\/)/.test(pathname)
@@ -128,7 +128,7 @@ export default function Layout() {
       {/* Main content */}
       <main className="flex-1 overflow-auto">
         <AssignmentAlertBanner />
-        {/* 所有頁面共用同一個內容寬度(max-w-7xl)；甘特圖是橫向時間軸，需要整個視窗寬，是唯一例外 */}
+        {/* 甘特圖需要整個內容區寬度；秀展分析自行限制內容寬度，讓上方導覽列滿寬。 */}
         {/* 聯絡簿依內容高度排列，避免通知橫幅 + 一整個視窗高度讓短結果也可往下捲空白。 */}
         <div className={`w-full mx-auto ${contactDirectory ? '' : 'h-full'} ${wide ? "" : "max-w-7xl"}`}>
           <Outlet />

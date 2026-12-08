@@ -20,6 +20,64 @@ export const isSheetRemoved = (p) => p?.sheetMissing === true && p?.source === '
 // 與「Sheet 已無」分開：評估中的資料仍在 Sheet，也仍保留在 App 的資料庫，但不列入展覽或統計。
 export const isSheetPending = (p) => p?.year === 2027 && p?.source === 'google-sheet' && p?.sheetPending === true
 
+const validYear = (year) => Number.isInteger(year) && year >= 1900 && year <= 9999
+const countedShow = (p) => p?.type === 'tradeshow' && !isSheetRemoved(p) && !isSheetPending(p)
+const finiteNumber = (value) => {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : 0
+}
+
+export function tradeshowYearTarget(target) {
+  if (typeof target === 'number' && Number.isFinite(target)) return target
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return null
+  const values = Object.values(target)
+  return values.length ? values.reduce((sum, value) => sum + finiteNumber(value), 0) : null
+}
+
+export function tradeshowComparisonYears(projects, targets) {
+  return [...new Set([
+    ...projects.filter(countedShow).map(p => p.year),
+    ...Object.keys(targets).map(Number),
+  ].filter(validYear))].sort((a, b) => a - b)
+}
+
+export function summarizeTradeshowYear(projects, targets, year) {
+  const shows = projects.filter(p => p.year === year && countedShow(p))
+  const target = tradeshowYearTarget(targets[String(year)])
+  const budgets = shows.map(p => finiteNumber(p.rentUSD) + finiteNumber(p.decorUSD) + finiteNumber(p.prUSD))
+  const hasBudget = budgets.some(n => n > 0)
+  const offices = new Map()
+  for (const show of shows) {
+    const office = String(show.office || '').trim() || '未分公司'
+    offices.set(office, (offices.get(office) || 0) + 1)
+  }
+  return {
+    year,
+    count: shows.length,
+    target,
+    rate: target > 0 ? Math.round(shows.length / target * 100) : null,
+    budget: hasBudget ? budgets.reduce((sum, n) => sum + n, 0) : null,
+    missingBudget: budgets.filter(n => n <= 0).length,
+    months: monthlyCounts(shows),
+    offices,
+  }
+}
+
+export function compareTradeshowYears(projects, targets, year) {
+  const years = [year, year - 1, year - 2]
+  const available = new Set(tradeshowComparisonYears(projects, targets))
+  const summaries = years.map(value => available.has(value) ? summarizeTradeshowYear(projects, targets, value) : null)
+  const offices = sortByOfficeOrder([...new Set(summaries.flatMap(summary => summary ? [...summary.offices.keys()] : []))])
+  return {
+    years,
+    summaries,
+    months: Array.from({ length: 12 }, (_, index) => summaries.map(summary => summary?.months[index] ?? null)),
+    offices: offices.map(office => ({
+      office, values: summaries.map(summary => summary ? (summary.offices.get(office) ?? 0) : null),
+    })),
+  }
+}
+
 // 展覽列表預設要看哪一年：12 月起進入明年度規劃，就預設看明年；其餘月份看今年。
 // (不看資料筆數，所以一打開就是對的年份，不會因為資料還沒載入而跳來跳去)
 export function defaultListYear(today) {
